@@ -5,6 +5,30 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.4] - 2026-11-26
+
+### Added
+
+- **`BPF_STATS_HANDOFF_UPDATE_FAILED` datapath counter** and `flow.datagram_table_full`
+  diagnostic event so `routing_handoff_map` update failures and UDP session table saturation
+  are never silent.
+
+### Changed
+
+- **Flow-keyed eBPF state maps use kernel LRU eviction.** `redirect_track`,
+  `routing_handoff_map`, `cookie_pid_map`, and `conn_state_map` are now
+  `BPF_MAP_TYPE_LRU_HASH` without `BPF_F_NO_PREALLOC`, preventing map exhaustion on
+  long-running daemons.
+- **Transparent UDP `:53` DNS interception is stateless.** Intercepted UDP DNS queries are
+  answered via `DatagramAction::Reply` on short-lived tasks without consuming datagram
+  session table slots or spawning long-lived reply pumps.
+
+### Fixed
+
+- **UDP reply pumps are bounded to session and relay lifetime.** `Peer::drop` and relay
+  shutdown abort active reply pumps, downstream replies refresh idle liveness, and closed
+  sessions evict themselves immediately by `flow_id` without holding a strong reference cycle.
+
 ## [0.1.3] - 2026-11-16
 
 ### Breaking
