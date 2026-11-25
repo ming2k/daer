@@ -7,22 +7,14 @@
 //! `/etc/resolv.conf` modifications. Queries whose `[dns.request]` policy evaluates to
 //! `asis` are handed back to normal `[routing]` without consuming stream bytes.
 
-use std::fmt;
-use std::future::Future;
-use std::io;
-use std::net::SocketAddr;
-use std::pin::Pin;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use daer_dns::Resolver;
 use daer_outbound::Upstream;
-use daer_relay::relay::DatagramLeg;
+use daer_relay::relay::DatagramAction;
 use daer_relay::{Accepted, FlowFacts, RelayError};
-use netune::{DatagramConnector, DatagramTransport, EstablishedDatagrams, NetError};
-use netune_trace::TraceCollector;
 use tokio::net::TcpStream;
-use tokio::sync::{Mutex, mpsc};
 
 /// Port intercepted for transparent DNS resolution.
 pub const DNS_PORT: u16 = 53;
@@ -36,35 +28,33 @@ const TCP_PEEK_INTERVAL: Duration = Duration::from_millis(2);
 /// Maximum size of a single DNS-over-TCP message peeked for `asis` detection.
 const MAX_TCP_PEEK_BYTES: usize = 2 + daer_dns::UDP_MAX_LIMIT;
 
-/// Bounded queue depth for replies produced by one intercepted UDP DNS session.
-const SESSION_REPLY_CAPACITY: usize = 64;
-
 /// Duplex buffer size for an intercepted TCP DNS stream.
 const TCP_DUPLEX_BUFFER: usize = 65_536;
 
-/// Attempts to intercept a UDP `:53` flow into `resolver`.
+/// Attempts to intercept a UDP `:53` datagram into `resolver` statelessly.
 ///
-/// Returns `None` when the initial datagram parses as a DNS query whose `[dns.request]`
-/// policy evaluates to `asis`, allowing the caller to fall through to normal `[routing]`.
+/// Returns `None` when the datagram parses as a DNS query whose `[dns.request]` policy
+/// evaluates to `asis`, allowing the caller to fall through to normal `[routing]`.
+/// Otherwise returns [`DatagramAction::Reply`], which resolves the single query on a
+/// short-lived task without consuming a datagram session table slot or reply pump.
 #[must_use]
 pub fn try_intercept_datagram(
     facts: FlowFacts,
     payload: &[u8],
     resolver: &Arc<Resolver>,
-) -> Option<DatagramLeg> {
+) -> Option<DatagramAction> {
     if let Ok(query) = daer_dns::wire::parse(payload)
         && resolver.is_asis(&query)
     {
         return None;
     }
 
-    Some(DatagramLeg {
-        target: facts.destination.to_string(),
-        connector: Arc::new(DnsDatagramConnector {
-            resolver: Arc::clone(resolver),
-            peer: facts.source,
-        }),
-    })
+    let resolver = Arc::clone(resolver);
+    let owned_payload = payload.to_vec();
+    let peer = facts.source;
+    Some(DatagramAction::Reply(Box::pin(async move {
+        daer_dns::resolve_datagram(&resolver, &owned_payload, peer).await
+    })))
 }
 
 /// Attempts to intercept a TCP `:53` flow into `resolver`.
@@ -130,105 +120,14 @@ async fn peek_is_asis(stream: &TcpStream, resolver: &Resolver) -> bool {
     }
 }
 
-/// In-process [`DatagramConnector`] that answers UDP `:53` queries via [`Resolver`].
-struct DnsDatagramConnector {
-    resolver: Arc<Resolver>,
-    peer: SocketAddr,
-}
-
-impl fmt::Debug for DnsDatagramConnector {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("DnsDatagramConnector")
-            .field("peer", &self.peer)
-            .finish_non_exhaustive()
-    }
-}
-
-impl DatagramConnector for DnsDatagramConnector {
-    fn connect<'a>(
-        &'a self,
-        _authority: &'a str,
-        _recorder: &'a TraceCollector,
-    ) -> Pin<Box<dyn Future<Output = Result<EstablishedDatagrams, NetError>> + Send + 'a>> {
-        let session = DnsDatagramSession::new(Arc::clone(&self.resolver), self.peer);
-        Box::pin(async move {
-            Ok(EstablishedDatagrams {
-                datagrams: Box::new(session),
-                local_port: None,
-            })
-        })
-    }
-}
-
-/// One client `(peer, destination)` UDP `:53` session answered by [`Resolver`].
-struct DnsDatagramSession {
-    resolver: Arc<Resolver>,
-    peer: SocketAddr,
-    tx: mpsc::Sender<Vec<u8>>,
-    rx: Mutex<mpsc::Receiver<Vec<u8>>>,
-}
-
-impl DnsDatagramSession {
-    fn new(resolver: Arc<Resolver>, peer: SocketAddr) -> Self {
-        let (tx, rx) = mpsc::channel(SESSION_REPLY_CAPACITY);
-        Self {
-            resolver,
-            peer,
-            tx,
-            rx: Mutex::new(rx),
-        }
-    }
-}
-
-impl DatagramTransport for DnsDatagramSession {
-    fn send<'a>(
-        &'a self,
-        payload: &'a [u8],
-    ) -> Pin<Box<dyn Future<Output = Result<usize, io::Error>> + Send + 'a>> {
-        Box::pin(async move {
-            if let Some(reply) =
-                daer_dns::resolve_datagram(&self.resolver, payload, self.peer).await
-            {
-                // Drop excess replies if a peer floods faster than the reply pump drains;
-                // UDP is best-effort and must never stall the ingress loop.
-                let _ = self.tx.try_send(reply);
-            }
-            Ok(payload.len())
-        })
-    }
-
-    fn recv<'a>(
-        &'a self,
-        buffer: &'a mut [u8],
-    ) -> Pin<Box<dyn Future<Output = Result<usize, io::Error>> + Send + 'a>> {
-        Box::pin(async move {
-            let Some(reply) = self.rx.lock().await.recv().await else {
-                return Err(io::Error::new(
-                    io::ErrorKind::UnexpectedEof,
-                    "dns datagram session closed",
-                ));
-            };
-            if reply.len() > buffer.len() {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    "dns reply exceeds datagram buffer",
-                ));
-            }
-            buffer[..reply.len()].copy_from_slice(&reply);
-            Ok(reply.len())
-        })
-    }
-
-    fn max_datagram_size(&self) -> usize {
-        daer_dns::UDP_MAX_LIMIT
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use daer_dns::wire::{Flags, Message, Name, Question, RecordType};
-    use std::net::{Ipv4Addr, SocketAddrV4};
+    use std::future::Future;
+    use std::io;
+    use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
+    use std::pin::Pin;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
 
@@ -282,31 +181,17 @@ enabled = true
         let asis_payload = dns_query_bytes("asis.test");
         assert!(try_intercept_datagram(facts, &asis_payload, &resolver).is_none());
 
-        // `example.com` is hijacked and answered with a Fake-IP via DnsDatagramConnector.
+        // `example.com` is hijacked and answered statelessly with a Fake-IP.
         let query_payload = dns_query_bytes("example.com");
-        let leg = try_intercept_datagram(facts, &query_payload, &resolver)
-            .expect("non-asis query is intercepted");
-        let collector = TraceCollector::start(0);
-        let established = leg
-            .connector
-            .connect(&leg.target, &collector)
-            .await
-            .expect("in-process connector never fails");
+        let DatagramAction::Reply(reply_future) =
+            try_intercept_datagram(facts, &query_payload, &resolver)
+                .expect("non-asis query is intercepted")
+        else {
+            panic!("UDP :53 interception must be stateless DatagramAction::Reply");
+        };
 
-        let sent = established
-            .datagrams
-            .send(&query_payload)
-            .await
-            .expect("send succeeds");
-        assert_eq!(sent, query_payload.len());
-
-        let mut buf = vec![0u8; 4096];
-        let n = established
-            .datagrams
-            .recv(&mut buf)
-            .await
-            .expect("recv succeeds");
-        let reply = daer_dns::wire::parse(&buf[..n]).expect("valid dns reply");
+        let bytes = reply_future.await.expect("dns reply produced");
+        let reply = daer_dns::wire::parse(&bytes).expect("valid dns reply");
         assert_eq!(reply.id, 0x4242);
         assert_eq!(reply.answers.len(), 1);
     }
@@ -380,5 +265,139 @@ enabled = true
         assert_eq!(reply.id, 0x4242);
         assert_eq!(reply.flags.0 & 0x000f, daer_dns::ResponseCode::REFUSED.0);
         let _ = splice.await;
+    }
+
+    #[tokio::test]
+    async fn intercepted_udp_dns_is_stateless_and_bypasses_full_session_table() {
+        // Regression test: transparent UDP :53 queries must be answered statelessly via
+        // `DatagramAction::Reply` without consuming a `peers` session slot or spawning a
+        // long-lived reply pump. Even with `max_sessions = 0` (table completely full),
+        // multiple ephemeral-port DNS queries succeed, `sessions_opened` stays 0, and
+        // `Arc<Resolver>` is released immediately once each reply is sent.
+        use daer_relay::inbound::udp::{Datagram, DatagramIngress};
+        use daer_relay::relay::{
+            DatagramRouter, DatagramStats, OpenDatagram, RelayOptions, serve_datagrams,
+        };
+        use tokio::net::UdpSocket;
+
+        #[derive(Debug)]
+        struct TestIngress {
+            socket: UdpSocket,
+            destination: SocketAddr,
+        }
+
+        impl DatagramIngress for TestIngress {
+            fn recv<'a>(
+                &'a self,
+                buffer: &'a mut [u8],
+            ) -> Pin<Box<dyn Future<Output = Result<Datagram, RelayError>> + Send + 'a>>
+            {
+                Box::pin(async move {
+                    let (len, source) = self
+                        .socket
+                        .recv_from(buffer)
+                        .await
+                        .map_err(RelayError::Socket)?;
+                    Ok(Datagram {
+                        flow_id: daer_observe::FlowId::new(1),
+                        source,
+                        destination: self.destination,
+                        len,
+                    })
+                })
+            }
+
+            fn send_from<'a>(
+                &'a self,
+                payload: &'a [u8],
+                _source: SocketAddr,
+                peer: SocketAddr,
+            ) -> Pin<Box<dyn Future<Output = io::Result<usize>> + Send + 'a>> {
+                Box::pin(async move { self.socket.send_to(payload, peer).await })
+            }
+        }
+
+        #[derive(Debug)]
+        struct TestDnsRouter {
+            resolver: Arc<Resolver>,
+        }
+
+        impl DatagramRouter for TestDnsRouter {
+            fn open_datagram<'a>(
+                &'a self,
+                facts: FlowFacts,
+                initial_payload: &'a [u8],
+            ) -> OpenDatagram<'a> {
+                let action = try_intercept_datagram(facts, initial_payload, &self.resolver)
+                    .expect("example.com must be intercepted");
+                Box::pin(async move { Ok(action) })
+            }
+        }
+
+        let resolver = test_resolver();
+        let ingress_sock = UdpSocket::bind("127.0.0.1:0").await.expect("bind");
+        let ingress_addr = ingress_sock.local_addr().expect("addr");
+        let ingress: Arc<dyn DatagramIngress> = Arc::new(TestIngress {
+            socket: ingress_sock,
+            destination: SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::new(223, 5, 5, 5), 53)),
+        });
+        let router: Arc<dyn DatagramRouter> = Arc::new(TestDnsRouter {
+            resolver: Arc::clone(&resolver),
+        });
+        let stats = Arc::new(DatagramStats::default());
+        let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel::<()>();
+
+        let relay = tokio::spawn(serve_datagrams(
+            ingress,
+            router,
+            // max_sessions = 0 proves stateless DNS never depends on session table capacity.
+            RelayOptions::default()
+                .with_max_sessions(0)
+                .with_idle_timeout(Duration::from_secs(3600)),
+            Arc::clone(&stats),
+            async move {
+                let _ = shutdown_rx.await;
+            },
+        ));
+
+        let query = dns_query_bytes("example.com");
+        for _ in 0..5 {
+            // Distinct ephemeral port per query, matching glibc/browser behavior.
+            let client = UdpSocket::bind("127.0.0.1:0").await.expect("client");
+            client.send_to(&query, ingress_addr).await.expect("send");
+            let mut buf = [0u8; 512];
+            let (n, _) = tokio::time::timeout(Duration::from_secs(2), client.recv_from(&mut buf))
+                .await
+                .expect("dns reply must arrive even when max_sessions = 0")
+                .expect("recv");
+            let reply = daer_dns::wire::parse(&buf[..n]).expect("valid reply");
+            assert_eq!(reply.id, 0x4242);
+            assert_eq!(reply.answers.len(), 1);
+        }
+
+        let snapshot = stats.snapshot();
+        assert_eq!(
+            snapshot.sessions_opened, 0,
+            "stateless UDP :53 interception must not open stateful sessions"
+        );
+        assert_eq!(snapshot.dropped_full, 0);
+
+        // Even while the relay is still running, no session holds Resolver (only `resolver`
+        // and `TestDnsRouter`).
+        for _ in 0..20 {
+            if Arc::strong_count(&resolver) == 2 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        assert_eq!(
+            Arc::strong_count(&resolver),
+            2,
+            "one-shot DNS tasks must exit immediately after replying"
+        );
+
+        let _ = shutdown_tx.send(());
+        relay.await.expect("join").expect("serve_datagrams ok");
+        assert_eq!(Arc::strong_count(&resolver), 1);
     }
 }

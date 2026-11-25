@@ -52,6 +52,11 @@ impl<'a> Handoff<'a> {
 
     /// The kernel's decision for `key`, if it wrote one.
     ///
+    /// Read-only by design: `routing_handoff_map` is a `BPF_MAP_TYPE_LRU_HASH` so it cannot
+    /// exhaust capacity, and leaving the entry intact avoids a race when a client sends
+    /// concurrent initial UDP datagrams on the same five-tuple (such as glibc `sendmmsg`
+    /// sending A and AAAA queries together).
+    ///
     /// Returns `None` when the datapath is not attached, when the map is missing, when the
     /// flow was never handed off (the kernel decided it itself, so userspace will not see it),
     /// or when the entry does not decode. Every one of those is a normal outcome: the caller

@@ -116,8 +116,10 @@ publish_routing_handoff(const struct tuples_key *tuples,
 	handoff.last_seen_ns = bpf_ktime_get_ns();
 	handoff.result = *result;
 	ret = bpf_map_update_elem(&routing_handoff_map, tuples, &handoff, BPF_ANY);
+	if (ret)
+		bump_stat(BPF_STATS_HANDOFF_UPDATE_FAILED);
 	/* The failure is returned to the caller, which decides whether to drop the
-	 * packet; a debug print here used to be compiled out in release builds. */
+	 * packet; the counter above ensures a map failure is never silent. */
 	return (int)ret;
 }
 

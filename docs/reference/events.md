@@ -87,7 +87,8 @@ Run `cargo xtask events --check` to fail on catalog drift.
 | `flow.dial_finished` | `debug` | dial finished | `flow_id`, `dial`, `node`, `authority`, `dns_us`, `tcp_us`, `tls_us`, `rtt_us` | — | — | — |
 | `flow.dial_finished_without_timings` | `debug` | dial finished without timings | `flow_id`, `dial`, `node`, `authority` | — | — | — |
 | `flow.dial_failed` | `warn` | flow dial failed | `flow_id`, `generation`, `destination`, `election`, `node`, `stage`, `error_code`, `elapsed_ms`, `detail` | `flow.dial_failed` | `flow.dial_failed` | Check the selected node and the dial stage; run `daer probe node <node>`. |
-| `flow.datagram_ingress_stopped` | `info` | datagram ingress stopped; live sessions keep replying | `in_flight` | — | — | — |
+| `flow.datagram_ingress_stopped` | `info` | datagram ingress stopped; aborting in-flight sessions | `in_flight` | — | — | — |
+| `flow.datagram_table_full` | `warn` | datagram dropped: session table full | `flow_id`, `source`, `destination`, `max_sessions` | `flow.datagram_table_full` | `flow.datagram_table_full` | Concurrent UDP sessions reached max_sessions; check for idle session pressure or UDP floods. |
 | `flow.datagram_reaped` | `debug` | reaped idle datagram sessions | `reaped` | — | — | — |
 | `flow.datagram_ingress_failed` | `trace` | ingress datagram failed; continuing | `error` | — | — | — |
 | `flow.datagram_rejected` | `debug` | dropped a datagram that was not redirected | `reject` | — | — | — |

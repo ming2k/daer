@@ -56,8 +56,9 @@ fn a_touch_makes_a_peer_young_again() {
     let peer = Peer {
         flow_id: daer_observe::FlowId::new(1),
         datagrams: Arc::new(StubDatagrams),
-        last_seen_ms: AtomicU64::new(0),
+        last_seen_ms: Arc::new(AtomicU64::new(0)),
         opened_at: Instant::now() - Duration::from_secs(3600),
+        reply_pump: None,
     };
     // One hour of silence, then a datagram: the silence collapses to ~0.
     peer.touch();
@@ -86,8 +87,9 @@ async fn idle_sessions_are_reaped_and_live_ones_survive() {
         Arc::new(Peer {
             flow_id: daer_observe::FlowId::new(1),
             datagrams: Arc::new(StubDatagrams),
-            last_seen_ms: AtomicU64::new(0),
+            last_seen_ms: Arc::new(AtomicU64::new(0)),
             opened_at: Instant::now() - Duration::from_secs(600),
+            reply_pump: None,
         }),
     );
     peers.lock().await.insert(
@@ -95,8 +97,9 @@ async fn idle_sessions_are_reaped_and_live_ones_survive() {
         Arc::new(Peer {
             flow_id: daer_observe::FlowId::new(1),
             datagrams: Arc::new(StubDatagrams),
-            last_seen_ms: AtomicU64::new(0),
+            last_seen_ms: Arc::new(AtomicU64::new(0)),
             opened_at: Instant::now(),
+            reply_pump: None,
         }),
     );
 
@@ -328,7 +331,7 @@ async fn one_session_per_peer_and_the_table_is_capped() {
             client: SocketAddr::from((Ipv4Addr::LOCALHOST, port)),
             destination,
         };
-        let peer = peer_for(
+        let PeerOutcome::Ready(peer) = peer_for(
             &peers,
             &negative_refusals,
             key,
@@ -337,7 +340,9 @@ async fn one_session_per_peer_and_the_table_is_capped() {
             &service,
         )
         .await
-        .expect("a direct session opens");
+        else {
+            panic!("a direct session opens");
+        };
         assert!(Arc::ptr_eq(&peer, &peers.lock().await[&key]));
     }
     assert_eq!(peers.lock().await.len(), 2);
@@ -348,17 +353,19 @@ async fn one_session_per_peer_and_the_table_is_capped() {
         destination,
     };
     assert!(
-        peer_for(
-            &peers,
-            &negative_refusals,
-            third,
-            daer_observe::FlowId::new(1),
-            &[],
-            &service
-        )
-        .await
-        .is_none(),
-        "a full table must refuse, not evict"
+        matches!(
+            peer_for(
+                &peers,
+                &negative_refusals,
+                third,
+                daer_observe::FlowId::new(1),
+                &[],
+                &service
+            )
+            .await,
+            PeerOutcome::Full
+        ),
+        "a full table must refuse with Full, not evict"
     );
     assert_eq!(peers.lock().await.len(), 2);
 }
@@ -388,16 +395,21 @@ async fn an_ipv6_peer_is_tracked_separately_from_an_ipv4_one() {
             client: address,
             destination,
         };
-        peer_for(
-            &peers,
-            &negative_refusals,
-            key,
-            daer_observe::FlowId::new(1),
-            &[],
-            &service,
-        )
-        .await
-        .expect("direct session opens");
+        assert!(
+            matches!(
+                peer_for(
+                    &peers,
+                    &negative_refusals,
+                    key,
+                    daer_observe::FlowId::new(1),
+                    &[],
+                    &service,
+                )
+                .await,
+                PeerOutcome::Ready(_)
+            ),
+            "direct session opens"
+        );
     }
     assert_eq!(peers.lock().await.len(), 2);
 }
@@ -673,7 +685,7 @@ async fn repeated_persistent_refusals_short_circuit_router_while_transient_ones_
             client: SocketAddr::from((Ipv4Addr::LOCALHOST, port)),
             destination,
         };
-        assert!(
+        assert!(matches!(
             peer_for(
                 &peers,
                 &negative_refusals,
@@ -682,9 +694,9 @@ async fn repeated_persistent_refusals_short_circuit_router_while_transient_ones_
                 b"quic",
                 &service,
             )
-            .await
-            .is_none()
-        );
+            .await,
+            PeerOutcome::Failed
+        ));
     }
     assert_eq!(
         persistent_router.calls.load(Ordering::Relaxed),
@@ -709,7 +721,7 @@ async fn repeated_persistent_refusals_short_circuit_router_while_transient_ones_
             client: SocketAddr::from((Ipv4Addr::LOCALHOST, port)),
             destination,
         };
-        assert!(
+        assert!(matches!(
             peer_for(
                 &peers,
                 &transient_cache,
@@ -718,13 +730,402 @@ async fn repeated_persistent_refusals_short_circuit_router_while_transient_ones_
                 b"quic",
                 &transient_service,
             )
-            .await
-            .is_none()
-        );
+            .await,
+            PeerOutcome::Failed
+        ));
     }
     assert_eq!(
         transient_router.calls.load(Ordering::Relaxed),
         3,
         "transient dial timeouts must never be suppressed by the negative cache"
     );
+}
+
+/// Transport whose `recv()` either parks forever or closes immediately, and increments a
+/// shared counter when dropped.
+struct DropCountingTransport {
+    dropped: Arc<AtomicUsize>,
+    close_immediately: bool,
+}
+
+impl Drop for DropCountingTransport {
+    fn drop(&mut self) {
+        self.dropped.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+impl DatagramTransport for DropCountingTransport {
+    fn send<'a>(
+        &'a self,
+        payload: &'a [u8],
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<usize, io::Error>> + Send + 'a>>
+    {
+        Box::pin(async move { Ok(payload.len()) })
+    }
+
+    fn recv<'a>(
+        &'a self,
+        _buffer: &'a mut [u8],
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<usize, io::Error>> + Send + 'a>>
+    {
+        if self.close_immediately {
+            Box::pin(async move {
+                Err(io::Error::new(
+                    io::ErrorKind::UnexpectedEof,
+                    "closed in test",
+                ))
+            })
+        } else {
+            Box::pin(std::future::pending())
+        }
+    }
+
+    fn max_datagram_size(&self) -> usize {
+        4096
+    }
+}
+
+#[derive(Debug)]
+struct DropCountingConnector {
+    dropped: Arc<AtomicUsize>,
+    close_immediately: bool,
+}
+
+impl DatagramConnector for DropCountingConnector {
+    fn connect<'a>(
+        &'a self,
+        _authority: &'a str,
+        _recorder: &'a TraceCollector,
+    ) -> std::pin::Pin<
+        Box<
+            dyn std::future::Future<Output = Result<netune::EstablishedDatagrams, netune::NetError>>
+                + Send
+                + 'a,
+        >,
+    > {
+        let dropped = Arc::clone(&self.dropped);
+        let close_immediately = self.close_immediately;
+        Box::pin(async move {
+            Ok(netune::EstablishedDatagrams {
+                datagrams: Box::new(DropCountingTransport {
+                    dropped,
+                    close_immediately,
+                }),
+                local_port: None,
+            })
+        })
+    }
+}
+
+struct StaticConnectorRouter {
+    connector: Arc<dyn DatagramConnector>,
+}
+
+impl std::fmt::Debug for StaticConnectorRouter {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("StaticConnectorRouter")
+            .finish_non_exhaustive()
+    }
+}
+
+impl DatagramRouter for StaticConnectorRouter {
+    fn open_datagram<'a>(
+        &'a self,
+        facts: crate::inbound::FlowFacts,
+        _initial_payload: &'a [u8],
+    ) -> OpenDatagram<'a> {
+        let connector = Arc::clone(&self.connector);
+        Box::pin(async move {
+            Ok(DatagramAction::Session(DatagramLeg {
+                target: facts.destination.to_string(),
+                connector,
+            }))
+        })
+    }
+}
+
+#[tokio::test]
+async fn reaping_an_idle_session_aborts_its_reply_pump_and_drops_its_transport() {
+    // Regression test for the reply-pump task & transport leak:
+    // Before `Peer` owned the reply pump's `AbortHandle`, `reap_idle` removed `Peer` from
+    // the table while the spawned reply pump remained parked in `datagrams.recv().await`
+    // forever, pinning its 64 KiB buffer and `Arc<dyn DatagramTransport>`.
+    let destination: SocketAddr = "223.5.5.5:53".parse().expect("addr");
+    let ingress = LoopbackIngress::bind(destination).await;
+    let dropped = Arc::new(AtomicUsize::new(0));
+    let router: Arc<dyn DatagramRouter> = Arc::new(StaticConnectorRouter {
+        connector: Arc::new(DropCountingConnector {
+            dropped: Arc::clone(&dropped),
+            close_immediately: false,
+        }),
+    });
+    let options = RelayOptions::default().with_idle_timeout(Duration::from_millis(20));
+    let stats = Arc::new(DatagramStats::default());
+    let peers: Arc<Mutex<HashMap<SessionKey, Arc<Peer>>>> = Arc::new(Mutex::new(HashMap::new()));
+    let negative_refusals = Arc::new(Mutex::new(NegativeRefusalCache::default()));
+    let service = DatagramService {
+        ingress: as_ingress(&ingress),
+        router,
+        options,
+        stats,
+    };
+
+    let key = SessionKey {
+        client: "127.0.0.1:41000".parse().expect("addr"),
+        destination,
+    };
+    {
+        let PeerOutcome::Ready(_peer) = peer_for(
+            &peers,
+            &negative_refusals,
+            key,
+            daer_observe::FlowId::new(1),
+            b"dns-query",
+            &service,
+        )
+        .await
+        else {
+            panic!("session must open");
+        };
+    }
+    assert_eq!(
+        dropped.load(Ordering::Relaxed),
+        0,
+        "live session transport must stay alive"
+    );
+
+    tokio::time::sleep(Duration::from_millis(30)).await;
+    let reaped = reap_idle(&peers, &options).await;
+    assert_eq!(reaped, 1, "idle session must be reaped");
+
+    // Yield briefly so Tokio drops the aborted reply-pump task and its Arc<DatagramTransport>.
+    for _ in 0..20 {
+        if dropped.load(Ordering::Relaxed) == 1 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    assert_eq!(
+        dropped.load(Ordering::Relaxed),
+        1,
+        "reaping an idle peer must abort its reply pump and drop the underlying transport"
+    );
+}
+
+#[tokio::test]
+async fn reply_pump_exit_evicts_dead_session_immediately() {
+    // Regression test: when an upstream transport closes, the reply pump must remove its
+    // own entry from `peers` immediately instead of holding a zombie slot until `idle_timeout`.
+    let destination: SocketAddr = "223.5.5.5:53".parse().expect("addr");
+    let ingress = LoopbackIngress::bind(destination).await;
+    let dropped = Arc::new(AtomicUsize::new(0));
+    let router: Arc<dyn DatagramRouter> = Arc::new(StaticConnectorRouter {
+        connector: Arc::new(DropCountingConnector {
+            dropped: Arc::clone(&dropped),
+            close_immediately: true,
+        }),
+    });
+    let options = RelayOptions::default().with_idle_timeout(Duration::from_secs(3600));
+    let stats = Arc::new(DatagramStats::default());
+    let peers: Arc<Mutex<HashMap<SessionKey, Arc<Peer>>>> = Arc::new(Mutex::new(HashMap::new()));
+    let negative_refusals = Arc::new(Mutex::new(NegativeRefusalCache::default()));
+    let service = DatagramService {
+        ingress: as_ingress(&ingress),
+        router,
+        options,
+        stats,
+    };
+
+    let key = SessionKey {
+        client: "127.0.0.1:41001".parse().expect("addr"),
+        destination,
+    };
+    {
+        let PeerOutcome::Ready(_peer) = peer_for(
+            &peers,
+            &negative_refusals,
+            key,
+            daer_observe::FlowId::new(2),
+            b"dns-query",
+            &service,
+        )
+        .await
+        else {
+            panic!("session must open");
+        };
+    }
+
+    for _ in 0..20 {
+        if peers.lock().await.is_empty() && dropped.load(Ordering::Relaxed) == 1 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    assert!(
+        peers.lock().await.is_empty(),
+        "a closed reply pump must evict its session immediately"
+    );
+    assert_eq!(dropped.load(Ordering::Relaxed), 1);
+}
+
+#[tokio::test]
+async fn shutdown_aborts_live_reply_pumps_and_drops_transports() {
+    let destination: SocketAddr = "223.5.5.5:53".parse().expect("addr");
+    let ingress = LoopbackIngress::bind(destination).await;
+    let ingress_address = ingress.address();
+    let dropped = Arc::new(AtomicUsize::new(0));
+    let router: Arc<dyn DatagramRouter> = Arc::new(StaticConnectorRouter {
+        connector: Arc::new(DropCountingConnector {
+            dropped: Arc::clone(&dropped),
+            close_immediately: false,
+        }),
+    });
+    let stats = Arc::new(DatagramStats::default());
+    let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel::<()>();
+    let relay = tokio::spawn(serve_datagrams(
+        as_ingress(&ingress),
+        router,
+        RelayOptions::default().with_idle_timeout(Duration::from_secs(3600)),
+        Arc::clone(&stats),
+        async move {
+            let _ = shutdown_rx.await;
+        },
+    ));
+
+    let client = TokioUdp::bind((Ipv4Addr::LOCALHOST, 0))
+        .await
+        .expect("client");
+    client
+        .send_to(b"hello", ingress_address)
+        .await
+        .expect("send");
+    for _ in 0..20 {
+        if stats.snapshot().sessions_opened == 1 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    assert_eq!(stats.snapshot().sessions_opened, 1);
+    assert_eq!(dropped.load(Ordering::Relaxed), 0);
+
+    let _ = shutdown_tx.send(());
+    relay.await.expect("join").expect("serve_datagrams ok");
+
+    for _ in 0..20 {
+        if dropped.load(Ordering::Relaxed) == 1 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    assert_eq!(
+        dropped.load(Ordering::Relaxed),
+        1,
+        "stopping serve_datagrams must abort all reply pumps and drop their transports"
+    );
+}
+
+#[tokio::test]
+async fn server_replies_keep_unidirectional_session_alive_past_idle_timeout() {
+    // Regression test: if a client stops sending after the first packet while the server
+    // keeps streaming replies, `reap_idle` must NOT reap the active session.
+    struct PeriodicReplyTransport;
+
+    impl DatagramTransport for PeriodicReplyTransport {
+        fn send<'a>(
+            &'a self,
+            payload: &'a [u8],
+        ) -> std::pin::Pin<
+            Box<dyn std::future::Future<Output = Result<usize, io::Error>> + Send + 'a>,
+        > {
+            Box::pin(async move { Ok(payload.len()) })
+        }
+
+        fn recv<'a>(
+            &'a self,
+            buffer: &'a mut [u8],
+        ) -> std::pin::Pin<
+            Box<dyn std::future::Future<Output = Result<usize, io::Error>> + Send + 'a>,
+        > {
+            Box::pin(async move {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+                let msg = b"tick";
+                buffer[..msg.len()].copy_from_slice(msg);
+                Ok(msg.len())
+            })
+        }
+
+        fn max_datagram_size(&self) -> usize {
+            1024
+        }
+    }
+
+    struct PeriodicReplyConnector;
+
+    impl DatagramConnector for PeriodicReplyConnector {
+        fn connect<'a>(
+            &'a self,
+            _authority: &'a str,
+            _recorder: &'a TraceCollector,
+        ) -> std::pin::Pin<
+            Box<
+                dyn std::future::Future<
+                        Output = Result<netune::EstablishedDatagrams, netune::NetError>,
+                    > + Send
+                    + 'a,
+            >,
+        > {
+            Box::pin(async move {
+                Ok(netune::EstablishedDatagrams {
+                    datagrams: Box::new(PeriodicReplyTransport),
+                    local_port: None,
+                })
+            })
+        }
+    }
+
+    let destination: SocketAddr = "198.51.100.9:443".parse().expect("addr");
+    let ingress = LoopbackIngress::bind(destination).await;
+    let router: Arc<dyn DatagramRouter> = Arc::new(StaticConnectorRouter {
+        connector: Arc::new(PeriodicReplyConnector),
+    });
+    let options = RelayOptions::default().with_idle_timeout(Duration::from_millis(40));
+    let stats = Arc::new(DatagramStats::default());
+    let peers: Arc<Mutex<HashMap<SessionKey, Arc<Peer>>>> = Arc::new(Mutex::new(HashMap::new()));
+    let negative_refusals = Arc::new(Mutex::new(NegativeRefusalCache::default()));
+    let service = DatagramService {
+        ingress: as_ingress(&ingress),
+        router,
+        options,
+        stats: Arc::clone(&stats),
+    };
+
+    let key = SessionKey {
+        client: "127.0.0.1:41002".parse().expect("addr"),
+        destination,
+    };
+    {
+        let PeerOutcome::Ready(_peer) = peer_for(
+            &peers,
+            &negative_refusals,
+            key,
+            daer_observe::FlowId::new(3),
+            b"start",
+            &service,
+        )
+        .await
+        else {
+            panic!("session must open");
+        };
+    }
+
+    // Sleep longer than `idle_timeout` without calling `peer.touch()` from the client side;
+    // the periodic server replies must keep `last_seen_ms` fresh so `reap_idle` spares it.
+    tokio::time::sleep(Duration::from_millis(65)).await;
+    let reaped = reap_idle(&peers, &options).await;
+    assert_eq!(
+        reaped, 0,
+        "a session actively receiving server replies must not be reaped as idle"
+    );
+    assert_eq!(peers.lock().await.len(), 1);
+    assert!(stats.snapshot().to_client > 0);
 }

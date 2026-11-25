@@ -92,6 +92,35 @@ fn the_listener_map_is_a_sockmap_with_fd_sized_values() {
 }
 
 #[test]
+fn flow_state_maps_use_lru_eviction() {
+    // Regression test for routing_handoff_map exhaustion (ENOBUFS on UDP :53 after long
+    // uptime): flow-keyed state maps without a userspace janitor MUST use kernel-managed
+    // LRU eviction rather than BPF_MAP_TYPE_HASH, which hard-fails with -E2BIG once full.
+    let Some(object) = parsed_object() else {
+        eprintln!("skipping: run `cargo xtask ebpf` to build target/ebpf/datapath.bpf.o");
+        return;
+    };
+    for name in [
+        daer_ebpf::names::map::ROUTING_HANDOFF,
+        daer_ebpf::names::map::REDIRECT_TRACK,
+        daer_ebpf::names::map::CONN_STATE,
+        daer_ebpf::names::map::COOKIE_PID,
+    ] {
+        let map = &object.maps[name];
+        assert_eq!(
+            map.map_type(),
+            aya_obj::generated::bpf_map_type::BPF_MAP_TYPE_LRU_HASH as u32,
+            "{name} must be BPF_MAP_TYPE_LRU_HASH so long-running daemons never exhaust the map"
+        );
+        assert_eq!(
+            map.map_flags() & aya_obj::generated::BPF_F_NO_PREALLOC,
+            0,
+            "{name} must not set BPF_F_NO_PREALLOC on an LRU hash map"
+        );
+    }
+}
+
+#[test]
 fn object_contains_every_program_we_reference() {
     let Some(object) = parsed_object() else {
         eprintln!("skipping: run `cargo xtask ebpf` to build target/ebpf/datapath.bpf.o");

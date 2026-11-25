@@ -71,8 +71,8 @@ pub use error::{DialFailure, Reject, RelayError};
 pub use inbound::tcp::{Accepted, FlowFacts, TransparentListener, bind_shared, unmap};
 pub use inbound::udp::{Datagram, DatagramFamily, DatagramIngress, TransparentDatagramListener};
 pub use relay::datagram::{
-    DatagramLeg, DatagramRouter, DatagramService, DatagramSnapshot, DatagramStats, OpenDatagram,
-    RelayOptions, serve_datagrams,
+    DatagramAction, DatagramLeg, DatagramRouter, DatagramService, DatagramSnapshot, DatagramStats,
+    OpenDatagram, RelayOptions, ReplyFuture, serve_datagrams,
 };
 pub use relay::stream::{Relayed, splice};
 pub use serve::{

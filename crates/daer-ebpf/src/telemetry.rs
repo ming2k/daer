@@ -244,6 +244,12 @@ mod tests {
             assert!(keys.insert(value), "duplicate counter key {value}");
         }
         assert_eq!(keys.len(), bpf_stats::MAX as usize);
+        const {
+            assert!(
+                bpf_stats::HANDOFF_UPDATE_FAILED < bpf_stats::MAX,
+                "handoff update failures must be counted in bpf_stats_map"
+            );
+        }
     }
 
     #[test]

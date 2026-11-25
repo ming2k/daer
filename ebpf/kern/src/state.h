@@ -33,13 +33,13 @@ struct redirect_entry {
 	__u64 last_seen_ns;
 };
 
-// redirect_track: reply traffic routing; HASH with timestamp-based cleanup.
+// redirect_track: reply traffic routing; kernel-managed LRU bounds capacity
+// without requiring a userspace janitor.
 struct {
-	__uint(type, BPF_MAP_TYPE_HASH);
+	__uint(type, BPF_MAP_TYPE_LRU_HASH);
 	__type(key, struct redirect_tuple);
 	__type(value, struct redirect_entry);
 	__uint(max_entries, MAX_REDIRECT_TRACK_NUM);
-	__uint(map_flags, BPF_F_NO_PREALLOC);
 } redirect_track SEC(".maps");
 
 struct ip_port {
@@ -120,12 +120,13 @@ struct {
 	__uint(max_entries, 1);
 } daer_ifindex_map SEC(".maps");
 
+// routing_handoff_map: first-packet metadata handoff to userspace; kernel LRU
+// ensures short-lived flows (such as DNS :53) can never exhaust the map.
 struct {
-	__uint(type, BPF_MAP_TYPE_HASH);
+	__uint(type, BPF_MAP_TYPE_LRU_HASH);
 	__type(key, struct tuples_key);
 	__type(value, struct routing_handoff_entry);
 	__uint(max_entries, MAX_ROUTING_HANDOFF_NUM);
-	__uint(map_flags, BPF_F_NO_PREALLOC);
 } routing_handoff_map SEC(".maps");
 
 // Array of LPM tries:
@@ -243,11 +244,10 @@ struct pid_pname {
 #define COOKIE_PID_UPDATE_INTERVAL_NS 1000000000ULL  // 1 second
 
 struct {
-	__uint(type, BPF_MAP_TYPE_HASH);
+	__uint(type, BPF_MAP_TYPE_LRU_HASH);
 	__type(key, __u64);
 	__type(value, struct pid_pname);
 	__uint(max_entries, MAX_COOKIE_PID_PNAME_MAPPING_NUM);
-	__uint(map_flags, BPF_F_NO_PREALLOC);
 } cookie_pid_map SEC(".maps");
 
 // conn_state: shared TCP/UDP connection state with embedded routing.
@@ -362,12 +362,10 @@ struct conn_state {
 };
 
 struct {
-	__uint(type, BPF_MAP_TYPE_HASH);
+	__uint(type, BPF_MAP_TYPE_LRU_HASH);
 	__uint(max_entries, MAX_CONN_STATE_NUM);
 	__type(key, struct tuples_key);
 	__type(value, struct conn_state);
-	__uint(pinning, LIBBPF_PIN_BY_NAME);  // Loader may override pinning on cold start.
-	__uint(map_flags, BPF_F_NO_PREALLOC);
 } conn_state_map SEC(".maps");
 
 

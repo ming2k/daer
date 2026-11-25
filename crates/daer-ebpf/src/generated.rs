@@ -216,7 +216,8 @@ pub mod bpf_stats {
     pub const PEER_INGRESS_UNMARKED: u32 = 14;
     pub const LISTENER_ASSIGN_FAILED: u32 = 15;
     pub const PEER_INGRESS_NO_L4: u32 = 16;
-    pub const MAX: u32 = 17;
+    pub const HANDOFF_UPDATE_FAILED: u32 = 17;
+    pub const MAX: u32 = 18;
 }
 
 /// `enum daer_event_type`: the ring-buffer record types.

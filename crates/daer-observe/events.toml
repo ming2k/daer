@@ -672,8 +672,18 @@ remediation = "Check the selected node and the dial stage; run `daer probe node 
 name = "DatagramIngressStopped"
 code = "flow.datagram_ingress_stopped"
 level = "info"
-message = "datagram ingress stopped; live sessions keep replying"
+message = "datagram ingress stopped; aborting in-flight sessions"
 fields = ["in_flight"]
+
+[[events]]
+name = "DatagramTableFull"
+code = "flow.datagram_table_full"
+level = "warn"
+message = "datagram dropped: session table full"
+fields = ["flow_id", "source", "destination", "max_sessions"]
+counter = "flow.datagram_table_full"
+rate = "flow.datagram_table_full"
+remediation = "Concurrent UDP sessions reached max_sessions; check for idle session pressure or UDP floods."
 
 [[events]]
 name = "DatagramReaped"

@@ -53,7 +53,7 @@ use daer_outbound::{
 };
 use daer_primitives::net::MacAddr;
 
-use daer_relay::relay::DatagramLeg;
+use daer_relay::relay::{DatagramAction, DatagramLeg};
 use daer_relay::{Accepted, FlowFacts, RelayError};
 use daer_routing::{
     DeduplicateParamsOptimizer, MatchFacts, MatchSet, NormalizedProgram, Outbound, RecordingSink,
@@ -1090,7 +1090,7 @@ impl Router {
         &self,
         facts: FlowFacts,
         payload: &[u8],
-    ) -> Result<DatagramLeg, RelayError> {
+    ) -> Result<DatagramAction, RelayError> {
         if facts.destination.port() == crate::dns_intercept::DNS_PORT
             && let Some(resolver) = &self.dns_resolver
         {
@@ -1100,10 +1100,10 @@ impl Router {
                     destination: facts.destination,
                 }));
             }
-            if let Some(leg) =
+            if let Some(action) =
                 crate::dns_intercept::try_intercept_datagram(facts, payload, resolver)
             {
-                return Ok(leg);
+                return Ok(action);
             }
         }
 
@@ -1114,6 +1114,7 @@ impl Router {
         let verdict = self.verdict_for_datagram(facts, outcome.domain());
         self.open_datagram_with_source(facts, &verdict, outcome.domain(), outcome.source())
             .await
+            .map(DatagramAction::Session)
     }
 
     /// Opens the datagram leg for a decided flow.

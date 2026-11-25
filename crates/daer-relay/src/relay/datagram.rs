@@ -175,14 +175,36 @@ impl std::fmt::Debug for DatagramService {
     }
 }
 
-/// The boxed future a [`DatagramRouter`] returns when opening an outbound leg.
+/// The boxed future a [`DatagramRouter`] returns when deciding how to handle a datagram.
 ///
 /// A named alias rather than the spelled-out `Pin<Box<dyn Future...>>`: the same type
 /// appears in the trait, in two implementations, and in the relay, and clippy is right that
 /// repeating it makes the signatures unreadable.
 pub type OpenDatagram<'a> = std::pin::Pin<
-    Box<dyn std::future::Future<Output = Result<DatagramLeg, DialFailure>> + Send + 'a>,
+    Box<dyn std::future::Future<Output = Result<DatagramAction, DialFailure>> + Send + 'a>,
 >;
+
+/// An asynchronous in-process reply for a single datagram (e.g. transparent `:53` DNS).
+pub type ReplyFuture =
+    std::pin::Pin<Box<dyn std::future::Future<Output = Option<Vec<u8>>> + Send + 'static>>;
+
+/// What the datagram relay should do for a datagram that has no live session.
+pub enum DatagramAction {
+    /// Open a stateful outbound session and forward datagrams through it.
+    Session(DatagramLeg),
+    /// Answer this single datagram asynchronously in-process without consuming a session
+    /// table slot or spawning a long-lived reply pump.
+    Reply(ReplyFuture),
+}
+
+impl std::fmt::Debug for DatagramAction {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Session(leg) => f.debug_tuple("Session").field(leg).finish(),
+            Self::Reply(_) => f.write_str("Reply(..)"),
+        }
+    }
+}
 
 /// Everything the relay needs to carry one datagram flow: where to dial, and through what.
 ///
@@ -259,32 +281,55 @@ struct Peer {
     flow_id: daer_observe::FlowId,
     /// The outbound leg, shared with the reply pump that was spawned for it.
     datagrams: Arc<dyn DatagramTransport>,
-    /// Last time this peer was heard from, for idle reaping.
-    last_seen_ms: AtomicU64,
+    /// Last time this peer sent or received traffic, for idle reaping.
+    ///
+    /// Shared with the reply pump so unidirectional downstream UDP flows stay alive.
+    last_seen_ms: Arc<AtomicU64>,
     /// When the session opened, so `last_seen_ms` can be a plain millisecond delta
     /// instead of an `Instant` that cannot live in an atomic.
     opened_at: Instant,
+    /// Handle for the spawned reply pump task.
+    ///
+    /// Aborted when `Peer` is dropped (either by idle reaping or relay shutdown) so a
+    /// silent peer cannot leak its reply pump task, receive buffer, or outbound transport.
+    reply_pump: Option<tokio::task::AbortHandle>,
+}
+
+impl Drop for Peer {
+    fn drop(&mut self) {
+        if let Some(handle) = self.reply_pump.take() {
+            handle.abort();
+        }
+    }
 }
 
 impl Peer {
-    /// Records that this peer sent something just now.
+    /// Records that this peer observed traffic just now.
     fn touch(&self) {
-        self.last_seen_ms.store(
-            self.opened_at.elapsed().as_millis() as u64,
-            Ordering::Relaxed,
-        );
+        touch_liveness(&self.last_seen_ms, self.opened_at);
     }
+}
+
+fn touch_liveness(last_seen_ms: &AtomicU64, opened_at: Instant) {
+    last_seen_ms.store(opened_at.elapsed().as_millis() as u64, Ordering::Relaxed);
+}
+
+/// Outcome of looking up or opening a peer session.
+enum PeerOutcome {
+    /// An existing or newly opened stateful session.
+    Ready(Arc<Peer>),
+    /// Handled statelessly in-process without touching the session table.
+    Replied,
+    /// Dropped because `peers.len() >= max_sessions`.
+    Full,
+    /// Dropped because routing refused or the outbound dial failed.
+    Failed,
 }
 
 /// Serves one transparent UDP ingress socket until `shutdown` resolves.
 ///
-/// `original_destination` is the destination the kernel redirected this socket from;
-/// it is the same for every peer on the socket, which is why it is a parameter rather
-/// than something read per datagram.
-///
-/// Live sessions are **not** dropped on shutdown: the reply pumps are independent
-/// tasks, so a reload can replace the ingress socket without silencing replies already
-/// in flight. Their handles are returned in the stats and the caller owns reaping.
+/// Stopping the relay drops the session table and aborts every live reply pump so no
+/// background task, receive buffer, or outbound socket outlives the relay.
 ///
 /// # Errors
 ///
@@ -388,12 +433,17 @@ pub async fn serve_datagrams(
     loop {
         let received = tokio::select! {
             () = &mut shutdown => {
-                // Counted before the event, not inside it: a tracing field borrow held
-                // across an await makes the whole relay future non-`Send`.
-                let live = peers.lock().await.len();
+                // Drain the table under the lock so every `Peer::drop` aborts its reply
+                // pump immediately on shutdown rather than waiting for anything else.
+                let live = {
+                    let mut table = peers.lock().await;
+                    let live = table.len();
+                    table.clear();
+                    live
+                };
                 daer_observe::info!(daer_observe::EventCode::DatagramIngressStopped,
                     in_flight = live,
-                    "datagram ingress stopped; live sessions keep replying"
+                    "datagram ingress stopped; aborting in-flight sessions"
                 );
                 return Ok(());
             }
@@ -441,15 +491,22 @@ pub async fn serve_datagrams(
         )
         .await
         {
-            Some(peer) => peer,
-            None => {
-                // Opening failed or the table was full: distinguish the two, because
-                // one is a capacity signal and the other a policy or transport one.
-                if peers.lock().await.len() >= service.options.max_sessions {
-                    service.stats.dropped_full.fetch_add(1, Ordering::Relaxed);
-                } else {
-                    service.stats.dropped_failed.fetch_add(1, Ordering::Relaxed);
-                }
+            PeerOutcome::Ready(peer) => peer,
+            PeerOutcome::Replied => continue,
+            PeerOutcome::Full => {
+                service.stats.dropped_full.fetch_add(1, Ordering::Relaxed);
+                daer_observe::warn!(
+                    daer_observe::EventCode::DatagramTableFull,
+                    flow_id = %datagram.flow_id,
+                    source = %peer_address,
+                    destination = %original_destination,
+                    max_sessions = service.options.max_sessions,
+                    "datagram dropped: session table full"
+                );
+                continue;
+            }
+            PeerOutcome::Failed => {
+                service.stats.dropped_failed.fetch_add(1, Ordering::Relaxed);
                 continue;
             }
         };
@@ -495,7 +552,7 @@ async fn peer_for(
     flow_id: daer_observe::FlowId,
     initial_payload: &[u8],
     service: &DatagramService,
-) -> Option<Arc<Peer>> {
+) -> PeerOutcome {
     let address = key.client;
     let original_destination = key.destination;
     // The lookup is a short critical section; the *opening* is not.
@@ -510,10 +567,7 @@ async fn peer_for(
     {
         let table = peers.lock().await;
         if let Some(peer) = table.get(&key) {
-            return Some(Arc::clone(peer));
-        }
-        if table.len() >= service.options.max_sessions {
-            return None;
+            return PeerOutcome::Ready(Arc::clone(peer));
         }
     }
 
@@ -530,7 +584,7 @@ async fn peer_for(
             destination = %original_destination,
             "suppressed repeated datagram refusal"
         );
-        return None;
+        return PeerOutcome::Failed;
     }
 
     let facts = FlowFacts {
@@ -539,10 +593,40 @@ async fn peer_for(
         destination: original_destination,
     };
     // One call, one answer: name acquisition, the routing decision, the target and the
-    // connector all come from the same generation and the same call. The relay never
-    // learns whether the name came from Fake-IP, the DNS snooper or payload inspection.
+    // connector (or stateless in-process reply) all come from the same generation and the
+    // same call.
     let leg = match service.router.open_datagram(facts, initial_payload).await {
-        Ok(leg) => leg,
+        Ok(DatagramAction::Session(leg)) => leg,
+        Ok(DatagramAction::Reply(reply_future)) => {
+            service
+                .stats
+                .to_upstream
+                .fetch_add(initial_payload.len() as u64, Ordering::Relaxed);
+            let ingress = Arc::clone(&service.ingress);
+            let stats = Arc::clone(&service.stats);
+            tokio::spawn(async move {
+                let Some(reply) = reply_future.await else {
+                    return;
+                };
+                stats
+                    .to_client
+                    .fetch_add(reply.len() as u64, Ordering::Relaxed);
+                if let Err(error) = ingress
+                    .send_from(&reply, original_destination, address)
+                    .await
+                {
+                    daer_observe::warn!(
+                        daer_observe::EventCode::DatagramReplyFailed,
+                        flow_id = %flow_id,
+                        source = %address,
+                        destination = %original_destination,
+                        %error,
+                        "datagram reply failed"
+                    );
+                }
+            });
+            return PeerOutcome::Replied;
+        }
         Err(error) => {
             negative_refusals
                 .lock()
@@ -557,9 +641,15 @@ async fn peer_for(
                 error_code = %error.code,
                 "datagram flow refused"
             );
-            return None;
+            return PeerOutcome::Failed;
         }
     };
+
+    // Check table capacity before dialing so a full table never wastes an outbound connect,
+    // while still allowing stateless `DatagramAction::Reply` flows (e.g. DNS :53) through.
+    if peers.lock().await.len() >= service.options.max_sessions {
+        return PeerOutcome::Full;
+    }
 
     let recorder = TraceCollector::disabled();
     let established = match leg.connector.connect(&leg.target, &recorder).await {
@@ -573,82 +663,110 @@ async fn peer_for(
                 %error,
                 "datagram session failed"
             );
-            return None;
+            return PeerOutcome::Failed;
         }
     };
 
     let datagrams: Arc<dyn DatagramTransport> = Arc::from(established.datagrams);
-    let peer = Arc::new(Peer {
-        flow_id,
-        datagrams: Arc::clone(&datagrams),
-        last_seen_ms: AtomicU64::new(0),
-        opened_at: Instant::now(),
-    });
 
     // Re-check under the lock: two concurrent first datagrams of the same flow must end
     // with **one** session, or every reply is delivered twice. The loser drops the session it
     // opened, which costs one extra dial and keeps the invariant.
-    {
+    let peer = {
         let mut table = peers.lock().await;
         if let Some(existing) = table.get(&key) {
-            return Some(Arc::clone(existing));
+            return PeerOutcome::Ready(Arc::clone(existing));
         }
         if table.len() >= service.options.max_sessions {
-            return None;
+            return PeerOutcome::Full;
         }
+
+        // Replies are pumped by their own task so a silent tunnel cannot stall the
+        // ingress loop. The Peer owns its AbortHandle so idle reaping or relay shutdown
+        // terminates the task and releases its buffer and transport immediately.
+        let ingress = Arc::clone(&service.ingress);
+        let stats = Arc::clone(&service.stats);
+        // Weak reference prevents an Arc cycle (`peers -> Peer -> reply_pump -> peers`)
+        // that would otherwise keep the table and reply pumps alive after shutdown.
+        let peers_for_cleanup = Arc::downgrade(peers);
+        let pump_datagrams = Arc::clone(&datagrams);
+        let opened_at = Instant::now();
+        let last_seen_ms = Arc::new(AtomicU64::new(0));
+        let pump_last_seen_ms = Arc::clone(&last_seen_ms);
+        let buffer_size = service
+            .options
+            .max_datagram_size
+            .min(pump_datagrams.max_datagram_size())
+            .max(1);
+        let reply_pump = tokio::spawn(async move {
+            let mut buffer = vec![0u8; buffer_size];
+            loop {
+                let received = match pump_datagrams.recv(&mut buffer).await {
+                    Ok(received) => received,
+                    Err(error) => {
+                        daer_observe::debug!(
+                            daer_observe::EventCode::DatagramSessionClosed,
+                            flow_id = %flow_id,
+                            source = %address,
+                            destination = %original_destination,
+                            %error,
+                            "datagram session closed"
+                        );
+                        break;
+                    }
+                };
+                // Refresh liveness on server replies too so unidirectional downstream UDP
+                // streams are not reaped while actively receiving data.
+                touch_liveness(&pump_last_seen_ms, opened_at);
+                stats
+                    .to_client
+                    .fetch_add(received as u64, Ordering::Relaxed);
+                // The reply leaves **from the original destination**, not from the listener:
+                // see `DatagramIngress::send_from`. Sending from the wildcard socket makes
+                // every client discard the answer.
+                if let Err(error) = ingress
+                    .send_from(&buffer[..received], original_destination, address)
+                    .await
+                {
+                    daer_observe::warn!(
+                        daer_observe::EventCode::DatagramReplyFailed,
+                        flow_id = %flow_id,
+                        source = %address,
+                        destination = %original_destination,
+                        %error,
+                        "datagram reply failed"
+                    );
+                    break;
+                }
+            }
+            // Evict ourselves from the table immediately so a closed session does not
+            // occupy a slot until `idle_timeout`. Match `flow_id` so a newer session for
+            // the same key is never disturbed.
+            if let Some(peers) = peers_for_cleanup.upgrade() {
+                let mut table = peers.lock().await;
+                if table.get(&key).is_some_and(|p| p.flow_id == flow_id) {
+                    table.remove(&key);
+                }
+            }
+        })
+        .abort_handle();
+
+        let peer = Arc::new(Peer {
+            flow_id,
+            datagrams,
+            last_seen_ms,
+            opened_at,
+            reply_pump: Some(reply_pump),
+        });
         table.insert(key, Arc::clone(&peer));
-    }
+        peer
+    };
     service
         .stats
         .sessions_opened
         .fetch_add(1, Ordering::Relaxed);
 
-    // Replies are pumped by their own task so a silent tunnel cannot stall the
-    // ingress loop. It ends when the session's receive side does.
-    let ingress = Arc::clone(&service.ingress);
-    let stats = Arc::clone(&service.stats);
-    let buffer_size = service.options.max_datagram_size;
-    tokio::spawn(async move {
-        let mut buffer = vec![0u8; buffer_size];
-        loop {
-            let received = match datagrams.recv(&mut buffer).await {
-                Ok(received) => received,
-                Err(error) => {
-                    daer_observe::debug!(
-                        daer_observe::EventCode::DatagramSessionClosed,
-                        flow_id = %flow_id,
-                        source = %address,
-                        destination = %original_destination,
-                        %error,
-                        "datagram session closed"
-                    );
-                    return;
-                }
-            };
-            stats
-                .to_client
-                .fetch_add(received as u64, Ordering::Relaxed);
-            // The reply leaves **from the original destination**, not from the listener:
-            // see `DatagramIngress::send_from`. Sending from the wildcard socket makes
-            // every client discard the answer.
-            if let Err(error) = ingress
-                .send_from(&buffer[..received], original_destination, address)
-                .await
-            {
-                daer_observe::warn!(
-                    daer_observe::EventCode::DatagramReplyFailed,
-                    flow_id = %flow_id,
-                    source = %address,
-                    destination = %original_destination,
-                    %error,
-                    "datagram reply failed"
-                );
-                return;
-            }
-        }
-    });
-
-    Some(peer)
+    PeerOutcome::Ready(peer)
 }
 
 /// Removes sessions that have been silent longer than `idle_timeout`.

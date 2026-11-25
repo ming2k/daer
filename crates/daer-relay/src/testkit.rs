@@ -16,7 +16,7 @@ use daer_observe::{DialFailure, DialStage, diagnostic::codes};
 
 use crate::error::RelayError;
 use crate::inbound::FlowFacts;
-use crate::relay::datagram::{DatagramLeg, DatagramRouter, OpenDatagram};
+use crate::relay::datagram::{DatagramAction, DatagramLeg, DatagramRouter, OpenDatagram};
 
 /// A datagram router that answers `direct` for everything.
 ///
@@ -34,10 +34,10 @@ impl DatagramRouter for DirectRouter {
         Box::pin(async move {
             let connector: Arc<dyn netune::DatagramConnector> =
                 Arc::new(UdpConnector::new().with_socket_config(SocketConfig::default()));
-            Ok(DatagramLeg {
+            Ok(DatagramAction::Session(DatagramLeg {
                 target: facts.destination.to_string(),
                 connector,
-            })
+            }))
         })
     }
 }
@@ -54,7 +54,7 @@ impl DatagramRouter for RefusingRouter {
     ) -> OpenDatagram<'a> {
         let reason = self.0;
         Box::pin(async move {
-            Err::<DatagramLeg, DialFailure>(DialFailure::new(
+            Err::<DatagramAction, DialFailure>(DialFailure::new(
                 DialStage::Policy,
                 codes::RELAY_DIAL_NO_NODE,
                 reason,

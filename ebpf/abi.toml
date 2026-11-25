@@ -659,9 +659,14 @@ rust_const = "PEER_INGRESS_NO_L4"
 value = 16
 
 [[bpf_stats]]
+name = "BPF_STATS_HANDOFF_UPDATE_FAILED"
+rust_const = "HANDOFF_UPDATE_FAILED"
+value = 17
+
+[[bpf_stats]]
 name = "BPF_STATS_MAX"
 rust_const = "MAX"
-value = 17
+value = 18
 
 # `enum daer_event_type`: every record type `event_ringbuf` can carry.
 [[event_types]]
