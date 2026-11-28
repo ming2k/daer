@@ -100,8 +100,17 @@ impl Netns {
     }
 
     fn exec(&self, program: &Path) -> Command {
-        let mut command = Command::new("ip");
-        command.args(["netns", "exec", &self.name]).arg(program);
+        // `nsenter --net=`, not `ip netns exec`: the latter re-mounts `/sys` as a
+        // namespace-private sysfs, and a network namespace without a cgroup namespace of its
+        // own then sees an **empty** `/sys/fs/cgroup`. `daer run` attaches its `pname` hooks
+        // to `/sys/fs/cgroup` and refuses to attach when `cgroup.controllers` is missing, so
+        // `ip netns exec` made this fixture unable to start the daemon it exists to test. The
+        // netns mount point itself is the same file `ip netns exec` uses.
+        let mut command = Command::new("nsenter");
+        command
+            .arg(format!("--net=/run/netns/{}", self.name))
+            .arg("--")
+            .arg(program);
         command
     }
 }
@@ -114,8 +123,10 @@ impl Drop for Netns {
 
 /// Runs one shell command inside a namespace.
 fn shell_in(namespace: &str, script: &str) -> Result<(), String> {
-    let output = Command::new("ip")
-        .args(["netns", "exec", namespace, "sh", "-c", script])
+    // See `Netns::exec` for why this is `nsenter` and not `ip netns exec`.
+    let output = Command::new("nsenter")
+        .arg(format!("--net=/run/netns/{namespace}"))
+        .args(["--", "sh", "-c", script])
         .output()
         .map_err(|error| format!("cannot run a shell in {namespace}: {error}"))?;
     if output.status.success() {

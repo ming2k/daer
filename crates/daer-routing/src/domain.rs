@@ -393,7 +393,10 @@ impl DomainTable {
     pub(crate) fn decode_records(bytes: &[u8], count: usize) -> Result<Self, crate::drb::DrbError> {
         use crate::drb::DrbError;
 
-        let mut records = Vec::with_capacity(count);
+        // `count` comes from the artifact header and is untrusted: reserving it verbatim let a
+        // four-byte header field request gigabytes before the loop below discovered the stream
+        // was short. Every record has a five-byte header, so the stream bounds the capacity.
+        let mut records = Vec::with_capacity(count.min(bytes.len() / 5 + 1));
         let mut arena: Vec<u8> = Vec::new();
         let mut cur = bytes;
         let mut previous = String::new();

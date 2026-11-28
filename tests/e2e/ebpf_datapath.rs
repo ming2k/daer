@@ -46,13 +46,44 @@ struct Case {
     name: String,
 }
 
+impl Case {
+    /// The program name `aya` uses for this case's `role` program.
+    ///
+    /// Discovery strips [`CASE_SYMBOL_PREFIX`]; the lookup has to put it back, because the
+    /// loader keys programs by symbol exactly as the object spells them.
+    fn role(&self, role: &str) -> String {
+        format!("{CASE_SYMBOL_PREFIX}{role}_{}", self.name)
+    }
+}
+
+/// The `test` prefix `bpf_test.c` puts on every case symbol.
+///
+/// `SEC("classifier/pktgen/<case>")` names the *section*, but the symbol it contains is
+/// `int testpktgen_<case>(...)`, and that symbol name — not the section — is the key
+/// `aya` stores in `Ebpf::programs()`. Splitting the raw symbol name on the first `_`
+/// therefore yields `testpktgen`, matched no role, and the harness discovered **zero** cases
+/// and panicked. It has to be stripped before the role is read.
+const CASE_SYMBOL_PREFIX: &str = "test";
+
 /// Reads the case list out of the object's program names.
 ///
 /// Returns the cases and, separately, any prefix that appears in only some of the three
 /// roles — which is a broken case rather than a case to skip.
 fn discover_cases(ebpf: &Ebpf) -> Result<Vec<Case>, String> {
+    cases_from_names(ebpf.programs().map(|(name, _)| name))
+}
+
+/// [`discover_cases`] over a plain name iterator, so the rule is testable without loading the
+/// object into the kernel.
+fn cases_from_names<'a>(names: impl Iterator<Item = &'a str>) -> Result<Vec<Case>, String> {
     let mut roles: BTreeMap<String, [bool; 3]> = BTreeMap::new();
-    for name in ebpf.programs().map(|(name, _)| name) {
+    for name in names {
+        // The A/B programs are `test_ab_<case>_pktgen`, whose symbol prefix after stripping
+        // is `ab_...`: not a role, so they stay out of the triple list on purpose (they are
+        // driven by their own cases, not by a `check` program).
+        let Some(name) = name.strip_prefix(CASE_SYMBOL_PREFIX) else {
+            continue;
+        };
         let Some((prefix, case)) = name.split_once('_') else {
             continue;
         };
@@ -88,6 +119,80 @@ fn discover_cases(ebpf: &Ebpf) -> Result<Vec<Case>, String> {
         ));
     }
     Ok(cases)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The regression for the defect that made `kernel-datapath` red on every push: the
+    /// object names its programs `testpktgen_<case>`, `testsetup_<case>` and
+    /// `testcheck_<case>`, so a role reader that does not strip the `test` prefix finds zero
+    /// triples and the privileged job fails with "the test object was built without the case
+    /// programs" even though it was built correctly.
+    ///
+    /// The names below are copied from `llvm-objdump -t target/ebpf/datapath_test.bpf.o`, so a
+    /// second rename in the C source fails here in the fast job instead of in the root-only
+    /// one.
+    #[test]
+    fn the_compiled_symbol_spelling_is_discovered_as_a_triple() {
+        for case in ["dport_match", "wan_egress_dhcpv4_broadcast_passthrough"] {
+            for role in ["pktgen", "setup", "check"] {
+                let symbol = format!("test{role}_{case}");
+                assert_eq!(
+                    Case {
+                        name: case.to_owned()
+                    }
+                    .role(role),
+                    symbol,
+                    "the role lookup must reproduce the symbol it discovered"
+                );
+            }
+            let names = ["pktgen", "setup", "check"].map(|role| format!("test{role}_{case}"));
+            let cases = cases_from_names(names.iter().map(String::as_str))
+                .expect("a complete triple is a case");
+            assert_eq!(
+                cases
+                    .iter()
+                    .map(|case| case.name.as_str())
+                    .collect::<Vec<_>>(),
+                [case],
+                "the object's own spelling must be discovered, not skipped"
+            );
+        }
+    }
+
+    #[test]
+    fn the_unprefixed_spelling_is_not_a_case() {
+        // The negative control for the test above: without the `test` prefix the role word
+        // is never reached, which is exactly the state the harness was in.
+        let names = [
+            "pktgen_dport_match",
+            "setup_dport_match",
+            "check_dport_match",
+        ];
+        assert!(
+            cases_from_names(names.into_iter())
+                .expect("no half-cases")
+                .is_empty(),
+            "an unprefixed name is not what the object contains"
+        );
+    }
+
+    #[test]
+    fn the_ab_programs_are_not_mistaken_for_case_roles() {
+        // `test_ab_<case>_pktgen` is an A/B program, not one third of a triple: stripping
+        // the prefix leaves `ab_...`, whose role word is not one of the three.
+        let symbol = "test_ab_lan_ingress_udp_block_rule_pktgen";
+        let name = symbol
+            .strip_prefix(CASE_SYMBOL_PREFIX)
+            .expect("carries the prefix");
+        let (prefix, _) = name.split_once('_').expect("separator");
+        assert!(
+            !["pktgen", "setup", "check"].contains(&prefix),
+            "an A/B program was classified as a case role: {symbol}"
+        );
+    }
 }
 
 /// `markAllOutboundsAlive`: an ARRAY map defaults to 0 ("not alive"), so a case that
@@ -178,7 +283,7 @@ fn run_case(ebpf: &mut Ebpf, case: &Case) -> Result<(), String> {
     let data = vec![0u8; DATA_LEN];
     let ctx = vec![0u8; CTX_LEN];
 
-    let status = run(ebpf, &format!("pktgen_{}", case.name), &data, &ctx)?;
+    let status = run(ebpf, &case.role("pktgen"), &data, &ctx)?;
     if status != 0 {
         return Err(format!(
             "pktgen_{} returned {status}, expected 0 (the packet could not be built)",
@@ -186,11 +291,11 @@ fn run_case(ebpf: &mut Ebpf, case: &Case) -> Result<(), String> {
         ));
     }
 
-    let status = run(ebpf, &format!("setup_{}", case.name), &data, &ctx)?;
+    let status = run(ebpf, &case.role("setup"), &data, &ctx)?;
     let mut with_status = status.to_ne_bytes().to_vec();
     with_status.extend_from_slice(&data);
 
-    let verdict = run(ebpf, &format!("check_{}", case.name), &with_status, &ctx)?;
+    let verdict = run(ebpf, &case.role("check"), &with_status, &ctx)?;
     if verdict != 0 {
         return Err(format!(
             "check_{} returned {verdict}, expected 0 (the datapath verdict was wrong)",

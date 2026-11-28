@@ -6,13 +6,20 @@
 //!     cargo xtask <subcommand>
 //!
 //! Subcommands:
-//!     ebpf    - Compiles the eBPF C datapath into target/ebpf/datapath.bpf.o
-//!     schema  - Prints or writes (--write) the published JSON schema
-//!     events  - Generates the diagnostic event catalog (ADR-0040)
-//!     test    - Runs one test layer, audits the test architecture, or lists its inventory
-//!     ci      - Runs the entire CI suite locally (fmt, clippy, tests)
+//!     abi       - Generates the kernel ABI from ebpf/abi.toml (--check diffs instead)
+//!     events    - Generates the diagnostic event catalog (ADR-0040)
+//!     incident  - Validates the post-bug incident records
+//!     ebpf      - Compiles the eBPF C datapath into target/ebpf/datapath.bpf.o
+//!     schema    - Prints or writes (--write) the published JSON schema
+//!     preflight - Validates the built object with `daer check` (no capability)
+//!     install   - Installs binaries, datapath and unit (--prefix/--destdir)
+//!     dist      - Packages the release artifacts (--out/--version)
+//!
+//! The subcommand list is repeated in `main`'s `help` arm and in the modules that implement
+//! each one; `cargo xtask help` is the list a contributor reads.
 
 mod abi;
+mod dist;
 mod events;
 mod incident;
 
@@ -382,7 +389,11 @@ fn install_target_prefix(prefix: &str, destdir: &Path) -> PathBuf {
 /// task rather than listing binaries again, and `packaging/daer.plan.toml` calls it instead of
 /// restating the artifact list. The test below pins the exact file set, so a binary that drops
 /// out of this list fails CI instead of failing on a host.
-fn install_layout(root: &Path, prefix: &str, destdir: &Path) -> Result<Vec<PathBuf>, String> {
+pub(crate) fn install_layout(
+    root: &Path,
+    prefix: &str,
+    destdir: &Path,
+) -> Result<Vec<PathBuf>, String> {
     let binaries = ["daer", "daer-drb"];
 
     // Validate every source before writing anything: a skipped build step must not leave a
@@ -557,6 +568,38 @@ fn main() {
             }
         }
         Some("install") => run_install(&args.collect::<Vec<_>>()),
+        Some("dist") => {
+            let mut out_dir = workspace_root().join("target/dist");
+            let mut version = dist::version().to_owned();
+            let mut rest = args.peekable();
+            while let Some(arg) = rest.next() {
+                match arg.as_str() {
+                    "--out" if rest.peek().is_some() => {
+                        out_dir = PathBuf::from(rest.next().expect("value follows --out"));
+                    }
+                    "--version" if rest.peek().is_some() => {
+                        version = rest.next().expect("value follows --version");
+                    }
+                    other if other.starts_with("--out=") => {
+                        out_dir = PathBuf::from(&other["--out=".len()..]);
+                    }
+                    other if other.starts_with("--version=") => {
+                        version = other["--version=".len()..].to_owned();
+                    }
+                    other => {
+                        eprintln!("unknown argument: {other}");
+                        std::process::exit(1);
+                    }
+                }
+            }
+            match dist::run(&workspace_root(), &out_dir, &version) {
+                Ok(written) => print!("{}", dist::summary(&written)),
+                Err(error) => {
+                    eprintln!("error: {error}");
+                    std::process::exit(1);
+                }
+            }
+        }
         Some("help") | None => {
             println!("daer workspace task runner (cargo-xtask)\n");
             println!("Usage:");
@@ -574,6 +617,9 @@ fn main() {
             );
             println!(
                 "    cargo xtask install            Install binaries, datapath, and unit (--prefix/--destdir)"
+            );
+            println!(
+                "    cargo xtask dist               Package the release artifacts (--out, --version)"
             );
         }
         Some(other) => {

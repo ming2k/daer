@@ -60,6 +60,27 @@ daer 的使命是探索并实现现代化 Linux 系统中可预测、确定性�
 - Root 权限，或 `CAP_NET_ADMIN`、`CAP_BPF`、`CAP_PERFMON`、`CAP_SYS_ADMIN` 能力（`CAP_SYS_ADMIN` 用于创建私有 `daer0ns` 入口命名空间，即 ingress 透明接管入口侧）
 - Rust 工具链（1.95+）及 Clang / LLVM
 
+### 安装发行版产物
+
+每次打 tag 都会发布可直接使用的 Linux 产物，目标主机无需 Rust 工具链：
+
+```bash
+# Debian / Ubuntu
+sudo dpkg -i daer_<version>_amd64.deb
+
+# 其他发行版
+sudo tar -C / -xzf daer-<version>-x86_64-linux-gnu.tar.gz
+
+# 然后：编写 /etc/daer/config.toml，校验并启动服务
+sudo daer check -c /etc/daer/config.toml --host
+sudo systemctl enable --now daer
+```
+
+归档可逐字节复现，发布时附带 `SHA256SUMS`。eBPF 对象由某一内核的 BTF 快照编译而成；若目标
+主机的 verifier 拒绝加载，`daer-datapath-<version>-src.tar.gz` 内包含 C 源码与
+`build-object.sh`，可在该主机上按其自身的 `/sys/kernel/btf/vmlinux` 重新编译。详见
+[部署指南](docs/how-to/deployment.md#prebuilt-linux-artifacts)。
+
 ### 构建与启动
 
 ```bash
@@ -77,6 +98,9 @@ daer check -c /etc/daer/config.toml --nodes
 # 启动守护进程
 sudo daer run -c /etc/daer/config.toml
 ```
+
+`cargo xtask dist` 可在本地打出同样的三份发行产物（`--out`、`--version`），下游打包者也以它为
+输入。
 
 详细的配置语法规范与部署指引请参阅 [官方文档](docs/)。
 

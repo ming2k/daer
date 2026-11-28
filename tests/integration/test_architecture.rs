@@ -128,6 +128,37 @@ fn ci_runs_both_harness_layers() {
     }
 }
 
+/// The artifact layer has a gate, and it runs on every push.
+///
+/// `packaging/` and the datapath compile were only ever exercised by the release workflow, on
+/// a tag (INC-0002): a packager that could not produce a working archive was discovered by the
+/// release rather than by the merge. The `package` job is the mechanism that makes "a release
+/// can be built" a claim CI checks, so its absence must fail a test rather than a review.
+#[test]
+fn ci_builds_and_verifies_the_release_artifacts() {
+    let workflow =
+        fs::read_to_string(workspace_path(CI_WORKFLOW)).expect("CI workflow is readable");
+    for needle in [
+        "package:",
+        "-- dist",
+        "dpkg-deb --info",
+        "usr/lib/daer/datapath.bpf.o",
+    ] {
+        assert!(
+            workflow.contains(needle),
+            "the `package` CI job does not contain {needle:?}; the artifact layer is ungated"
+        );
+    }
+    let release = fs::read_to_string(workspace_path(".github/workflows/release.yml"))
+        .expect("the release workflow is readable");
+    for needle in ["tags: [\"v*\"]", "-- dist", "softprops/action-gh-release"] {
+        assert!(
+            release.contains(needle),
+            "the release workflow does not contain {needle:?}"
+        );
+    }
+}
+
 fn reason(line: &str) -> Option<&str> {
     let (_, rest) = line.split_once('=')?;
     let rest = rest.trim_start().strip_prefix('"')?;

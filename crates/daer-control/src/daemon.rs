@@ -235,6 +235,13 @@ impl Daemon {
         // The datagram half. A failure here is not fatal: the box can still proxy TCP, and a
         // daemon that refuses to start because UDP could not bind would take a working proxy
         // down over a secondary transport.
+        //
+        // It binds on the TCP listener's port, not on a second ephemeral one. `tproxy to
+        // :<port>` — the topology the deployment guide documents and the privileged UDP
+        // tests install — names one port for both transports, so a datagram listener on a
+        // different number is invisible to every redirect and all UDP is silently dropped
+        // (the failure `control_transparent_udp4/6` reported as `relay stats: all zero`).
+        // TCP and UDP have disjoint port spaces, so sharing the number is legal.
         let datagrams = match &namespace {
             Some(namespace) => {
                 let handle = tokio::runtime::Handle::current();
@@ -243,16 +250,19 @@ impl Daemon {
                         let _entered = handle.enter();
                         TransparentDatagramListener::bind_with_options(
                             Ipv4Addr::UNSPECIFIED,
+                            port,
                             socket_mark,
                         )
                     })
                     .map_err(|error| BindError::Ingress(RelayError::Socket(error)))?
                     .map_err(BindError::Ingress)
             }
-            None => {
-                TransparentDatagramListener::bind_with_options(Ipv4Addr::UNSPECIFIED, socket_mark)
-                    .map_err(BindError::Ingress)
-            }
+            None => TransparentDatagramListener::bind_with_options(
+                Ipv4Addr::UNSPECIFIED,
+                port,
+                socket_mark,
+            )
+            .map_err(BindError::Ingress),
         };
         let datagrams = match datagrams {
             Ok(listener) => {

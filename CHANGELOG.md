@@ -5,6 +5,59 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- **Prebuilt Linux release artifacts.** `cargo xtask dist` packages the install tree into a
+  portable `daer-<version>-<arch>-linux-gnu.tar.gz`, a Debian/Ubuntu `.deb`, and
+  `daer-datapath-<version>-src.tar.gz` (the datapath source plus `build-object.sh`, which
+  rebuilds the object against the target host's own BTF). The archives are byte-for-byte
+  reproducible: `SOURCE_DATE_EPOCH`, sorted ustar members and `gzip -n`, so the published
+  `SHA256SUMS` can be checked against a local rebuild. `.github/workflows/release.yml`
+  builds them on a tag for x86_64 and aarch64 on Ubuntu 22.04 (glibc 2.35), verifies the
+  unpacked tree with `daer check`, and publishes; the new `package` CI job runs the same
+  packaging on every push so a broken packager cannot reach a tag.
+- **`package` CI job** builds the artifacts, unpacks them, runs `daer check` against the
+  installed configuration and object, and diffs two consecutive runs to prove the artifacts
+  are reproducible.
+
+### Fixed
+
+- **CI is green again.** Three independent, deterministic defects were making every push
+  red (INC-0002):
+  - `DrbSet::decode` allocated `Vec::with_capacity(header_count)` before bounds-checking the
+    payload, so a corrupt DRB header asking for `u32::MAX` IPv4 intervals requested 32 GiB
+    and aborted the process on any host without overcommit. The slice is now resolved first,
+    and the domain-record capacity is clamped to what the stream can hold.
+  - The kernel-datapath harness read its `pktgen_`/`setup_`/`check_` case list from symbol
+    names spelled `testpktgen_…`, so it discovered zero of the object's 57 triples and
+    panicked with a message that blamed the build. The `test` prefix is stripped for
+    discovery and restored for lookup, with an unprivileged unit test and a negative control.
+  - The transparent datagram listener bound its own ephemeral port while `tproxy to :<port>`
+    names the TCP listener's port, so every redirected UDP flow reached a socket with no
+    listener. `TransparentDatagramListener::bind_with_options` now takes the port to bind and
+    `Daemon::bind` passes the TCP listener's, asserted by
+    `the_datagram_relay_is_wired_into_the_daemon`.
+- **The datapath object builds with the distribution's clang.** `daer_abi_assertions.h`
+  emitted `_Static_assert(offsetof(...))`, and `headers/bpf_helpers.h` redefines `offsetof`
+  as a pointer expression that clang 15 rejects in a constant expression. It now emits
+  `__builtin_offsetof`.
+- **The DHCP e2e fixture can start the daemon.** It entered its namespace with
+  `ip netns exec`, which re-mounts `/sys` as a private sysfs and hides the cgroup v2
+  hierarchy, so `daer run` refused to attach its `pname` hooks. It now uses
+  `nsenter --net=`.
+- **CI jobs fail for datapath reasons only.** The privileged jobs resolve the `e2e` binary
+  from Cargo's own `--message-format=json` output instead of the newest `e2e-*` file in
+  `target/debug` (a restored cache could hold a stale one), retry the apt and `xray` fetches
+  that used to turn red on a mirror hiccup, and every job has a timeout.
+
+### Changed
+
+- **The documentation names the prebuilt artifacts.** [Deployment](docs/how-to/deployment.md#prebuilt-linux-artifacts)
+  and the README cover the archive layout, the glibc floor, reproducibility, and rebuilding
+  the datapath object on a kernel whose BTF differs.
+
 ## [0.1.4] - 2026-11-26
 
 ### Added

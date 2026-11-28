@@ -62,6 +62,28 @@ We believe that system-level network tools should be lightweight, reliable, and 
   transparent-capture entry side)
 - Rust toolchain (1.95+) and Clang / LLVM
 
+### Install a release
+
+Every tag publishes prebuilt Linux artifacts, so a host does not need a Rust toolchain:
+
+```bash
+# Debian / Ubuntu
+sudo dpkg -i daer_<version>_amd64.deb
+
+# Any other distribution
+sudo tar -C / -xzf daer-<version>-x86_64-linux-gnu.tar.gz
+
+# Then: write /etc/daer/config.toml, check it, start the service
+sudo daer check -c /etc/daer/config.toml --host
+sudo systemctl enable --now daer
+```
+
+The archives are byte-for-byte reproducible and `SHA256SUMS` is published with them. The
+datapath object is built from a snapshot of one kernel's BTF; when a host's verifier rejects
+it, `daer-datapath-<version>-src.tar.gz` carries the C source and `build-object.sh` to rebuild
+it against that host's own `/sys/kernel/btf/vmlinux`. See
+[Deployment](docs/how-to/deployment.md#prebuilt-linux-artifacts).
+
 ### Build & Run
 
 ```bash
@@ -79,6 +101,9 @@ daer check -c /etc/daer/config.toml --nodes
 # Launch the daemon
 sudo daer run -c /etc/daer/config.toml
 ```
+
+`cargo xtask dist` packages the same three release artifacts locally (`--out`, `--version`),
+which is also how a downstream packager gets a tree to work from.
 
 For configuration syntax and deployment recipes, consult the [Documentation](docs/).
 

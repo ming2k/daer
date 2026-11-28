@@ -130,6 +130,16 @@ pub trait DatagramIngress: Send + Sync + std::fmt::Debug {
     fn raw_fd_v6(&self) -> Option<RawFd> {
         None
     }
+
+    /// The port this ingress listens on, when it is a real socket.
+    ///
+    /// Reported so a caller can assert the one property a redirect depends on: the datagram
+    /// listener must own the **same** port as the TCP listener, because `tproxy to :<port>`
+    /// names one port for both transports. A datagram listener on its own ephemeral port is
+    /// invisible to every redirect, and the failure looks like "UDP is silently dropped".
+    fn port(&self) -> Option<u16> {
+        None
+    }
 }
 
 impl DatagramIngress for TransparentDatagramListener {
@@ -161,6 +171,10 @@ impl DatagramIngress for TransparentDatagramListener {
 
     fn raw_fd_v6(&self) -> Option<RawFd> {
         Some(TransparentDatagramListener::raw_fd_v6(self))
+    }
+
+    fn port(&self) -> Option<u16> {
+        Some(TransparentDatagramListener::port(self))
     }
 }
 
@@ -293,31 +307,42 @@ impl ReplySockets {
 }
 
 impl TransparentDatagramListener {
-    /// Binds the transparent port for both families ephemerally.
+    /// Binds the transparent port for both families on an ephemeral port.
+    ///
+    /// Production reaches [`Self::bind_with_options`] with the TCP listener's port instead;
+    /// this constructor is the standalone form used by tests.
     ///
     /// # Errors
     ///
     /// Returns [`RelayError::Socket`] when a socket cannot be created, configured or
     /// bound — most commonly `EPERM` without `CAP_NET_ADMIN`/`CAP_NET_RAW`.
     pub fn bind(listen_ip: Ipv4Addr) -> Result<Self, RelayError> {
-        Self::bind_with_options(listen_ip, None)
+        Self::bind_with_options(listen_ip, 0, None)
     }
 
-    /// Binds the transparent datagram port ephemerally with the daemon's socket mark.
+    /// Binds the transparent datagram port with the daemon's socket mark.
     ///
     /// The mark is applied to the wildcard listeners and to every reply socket bound by
     /// [`Self::try_send_from`]. It is not decoration: the datapath treats its own marked
     /// egress as bypass, and an unmarked reply socket would send a reply that the datapath
     /// then tries to proxy again.
     ///
+    /// `port` is the port the TCP listener already holds — `0` asks the kernel for an
+    /// ephemeral one. It must not be a second ephemeral port: a deployment that redirects
+    /// with `tproxy to :<port>` (the documented nftables topology, and what the privileged
+    /// UDP tests install) names **one** port for both transports, so a datagram listener on
+    /// a different number receives nothing and every UDP flow is silently lost. TCP and UDP
+    /// have disjoint port spaces, so binding both on the same number is legal.
+    ///
     /// # Errors
     ///
     /// Same as [`Self::bind`], plus `SO_MARK`'s `EPERM` without `CAP_NET_ADMIN`.
     pub fn bind_with_options(
         listen_ip: Ipv4Addr,
+        port: u16,
         socket_mark: Option<u32>,
     ) -> Result<Self, RelayError> {
-        let v4 = bind_family(Domain::IPV4, IpAddr::V4(listen_ip), 0, socket_mark)?;
+        let v4 = bind_family(Domain::IPV4, IpAddr::V4(listen_ip), port, socket_mark)?;
         let port = v4.local_addr().map_err(RelayError::Socket)?.port();
         let v6 = bind_family(
             Domain::IPV6,

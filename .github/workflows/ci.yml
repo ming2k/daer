@@ -4,6 +4,13 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
+
+# A new push to the same branch makes the previous run irrelevant; cancelling it frees the
+# runners the privileged jobs need.
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   CARGO_TERM_COLOR: always
@@ -11,8 +18,9 @@ env:
 jobs:
   test:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
@@ -40,6 +48,15 @@ jobs:
       # test that proves the harness structure.
       - name: Unit tests (L1)
         run: cargo nextest run --workspace -E 'kind(lib) + kind(bin)' --locked --profile ci
+      # The case-discovery rule the kernel gate depends on lives in the `e2e` binary, and
+      # `binary(e2e)` is otherwise only run as root in the privileged jobs. These specific
+      # tests need no capability, so they run here as well: when the harness that *drives*
+      # the kernel cases stops discovering them, the fast job says so instead of the root-only
+      # job failing on a tag (INC-0002).
+      - name: Harness self-checks (L1, inside the e2e binary)
+        run: |
+          cargo nextest run -p daer-tests --locked --profile ci \
+            -E 'binary(e2e) & test(ebpf_datapath::tests)'
       - name: Documentation examples (L1)
         run: cargo test --workspace --doc --locked
 
@@ -48,8 +65,9 @@ jobs:
   # rung of the pyramid broke.
   integration:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: Install nextest
@@ -64,19 +82,88 @@ jobs:
   # arrives, so this gate belongs on every push, not only on release.
   supply-chain:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - uses: EmbarkStudios/cargo-deny-action@v2
+
+  # The release artifacts are produced by `cargo xtask dist`, and until this job existed the
+  # only thing that ran it was the release workflow — on a tag, after the merge, by which time
+  # a broken packager is a failed release. The artifacts are unpacked here too: a `.deb` with
+  # a valid header but a wrong payload is not a package, and `daer check` is the unprivileged
+  # gate (ADR-0029) that a fresh install has to survive.
+  package:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Install the datapath toolchain
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang
+      - name: Build the release binaries and the datapath object
+        run: |
+          cargo run --locked --package xtask -- ebpf
+          cargo build --release --locked -p daer-cli -p daer-drb --bins
+      - name: Package
+        # `SOURCE_DATE_EPOCH` makes every archive member and the gzip header fixed, so the
+        # same commit produces the same bytes on the release runners.
+        env:
+          SOURCE_DATE_EPOCH: "0"
+        run: cargo run --locked --package xtask -- dist --out dist
+      - name: The archives are installable as they are
+        run: |
+          set -euo pipefail
+          cd dist
+          tarball="$(ls daer-*-linux-gnu.tar.gz)"
+          tar -tzf "$tarball" > /tmp/tarball.list
+          grep -qx './usr/bin/daer' /tmp/tarball.list
+          grep -qx './usr/lib/daer/datapath.bpf.o' /tmp/tarball.list
+          grep -qx './usr/lib/systemd/system/daer.service' /tmp/tarball.list
+          mkdir -p /tmp/install
+          tar -C /tmp/install -xzf "$tarball"
+          /tmp/install/usr/bin/daer version
+          /tmp/install/usr/bin/daer check --config /tmp/install/etc/daer/config.toml \
+            --object /tmp/install/usr/lib/daer/datapath.bpf.o
+          deb="$(ls daer_*.deb)"
+          dpkg-deb --info "$deb" > /dev/null
+          dpkg-deb --extract "$deb" /tmp/install-deb
+          test -x /tmp/install-deb/usr/bin/daer
+          # The datapath source archive must rebuild the object it ships with: this is the
+          # only fallback for a kernel whose BTF disagrees with the vendored headers.
+          mkdir -p /tmp/datapath-src
+          tar -C /tmp/datapath-src -xzf daer-datapath-*-src.tar.gz
+          test -x /tmp/datapath-src/build-object.sh
+      - name: The package is reproducible
+        # Two runs of the same tree must be byte-identical, or the SHA256SUMS in a release
+        # body means nothing and a rebuild cannot be compared to a published artifact.
+        run: |
+          set -euo pipefail
+          cp -r dist dist-first
+          cargo run --locked --package xtask -- dist --out dist
+          ( cd dist-first && sha256sum daer* ) > /tmp/first.sums
+          ( cd dist && sha256sum daer* ) > /tmp/second.sums
+          diff /tmp/first.sums /tmp/second.sums
 
   # The kernel datapath and the REALITY interop are fixtures CI exercises, and until this
   # job existed that claim was false: an unprivileged `cargo test --workspace` skips the
   # kernel cases (no CAP_BPF/CAP_NET_ADMIN) and the interop cases (no `xray`). Two green ticks
   # over two skips is exactly what ADR-0007 forbids, so both get a job here and a `skipped: `
   # line fails the step.
+  #
+  # `runs-on: ubuntu-latest` is deliberate and is a fixture, not an oversight: the datapath
+  # object is compiled from the vendored `ebpf/kern/headers/vmlinux.h` with hard-coded struct
+  # offsets (`BPF_NO_PRESERVE_ACCESS_INDEX`), so the runner kernel is part of what these cases
+  # measure. When the image moves, this job is the one that has to be re-verified before the
+  # move is trusted — pinning the image here without doing that would only hide the change.
   kernel-datapath:
     runs-on: ubuntu-latest
+    timeout-minutes: 40
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: Install nextest
@@ -85,10 +172,23 @@ jobs:
         # `xray` is the reference implementation the interop test spawns; `nftables` is what the
         # transparent test installs its own redirect with. Both are released binaries, not
         # services, so the gate needs no credential and no uptime from anyone.
+        #
+        # The apt and curl calls are retried: a transient mirror or DNS failure in the runner
+        # image is not a datapath failure, and it used to turn this gate red with an error
+        # that named `security.ubuntu.com`.
         run: |
-          sudo apt-get update
-          sudo apt-get install -y nftables curl unzip
-          curl -fsSL -o /tmp/xray.zip \
+          set -euo pipefail
+          retry() {
+            for attempt in 1 2 3; do
+              if "$@"; then return 0; fi
+              echo "::warning::attempt $attempt failed: $*" >&2
+              sleep $((attempt * 10))
+            done
+            return 1
+          }
+          retry sudo apt-get update
+          retry sudo apt-get install -y --no-install-recommends nftables curl unzip clang
+          retry curl -fsSL --retry 3 --retry-delay 5 -o /tmp/xray.zip \
             https://github.com/XTLS/Xray-core/releases/download/v26.10.21/Xray-linux-64.zip
           sudo unzip -o -q /tmp/xray.zip xray -d /usr/local/bin
           xray version
@@ -97,7 +197,18 @@ jobs:
         # only `--tests` compiles, drives the in-kernel `BPF_PROG_TEST_RUN` cases.
         run: cargo xtask ebpf --tests
       - name: Build the E2E test binary
-        run: cargo test -p daer-tests --test e2e --no-run --locked
+        # The binary path comes from Cargo's own JSON, not from the newest `e2e-*` file in
+        # `target/debug`: a restored cache can hold a stale binary whose mtime is newer than
+        # this run's, and the job would then run code the commit does not contain.
+        run: |
+          set -euo pipefail
+          cargo test -p daer-tests --test e2e --no-run --locked --message-format=json \
+            | grep -E '"executable": *"[^"]+"' \
+            | tail -n 1 \
+            | sed -E 's/.*"executable": *"([^"]+)".*/\1/' > /tmp/e2e-path
+          cat /tmp/e2e-path
+          test -s /tmp/e2e-path
+          test -x "$(cat /tmp/e2e-path)"
       - name: Kernel datapath (verifier, TCX, cgroup, in-kernel cases)
         # The test functions live in tests/e2e/ebpf_kernel.rs and tests/e2e/ebpf_datapath.rs.
         # They are `#[ignore]` because they need CAP_BPF/CAP_NET_ADMIN; the job runs the same
@@ -105,8 +216,7 @@ jobs:
         # nothing (ADR-0007).
         run: |
           set -euo pipefail
-          binary="$(find target/debug -type f -name 'e2e-*' -perm -u+x \
-            -printf '%T@ %p\n' | sort -nr | sed -n '1s/^[^ ]* //p')"
+          binary="$(tail -n 1 /tmp/e2e-path)"
           sudo "$binary" --include-ignored --nocapture --test-threads=1 \
             ebpf_kernel::the_object_loads_and_verifies \
             ebpf_kernel::a_tcx_program_attaches_to_loopback \
@@ -146,18 +256,42 @@ jobs:
   # `test` job, so this job runs the same `e2e` binary as root and fails on a skip.
   e2e-ingress:
     runs-on: ubuntu-latest
+    timeout-minutes: 40
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: Install nextest
         uses: taiki-e/install-action@nextest
       - name: Install the fixture tools
-        run: sudo apt-get update && sudo apt-get install -y nftables curl clang dnsmasq busybox
+        # `nsenter` (util-linux) is installed explicitly: the DHCP fixture enters its
+        # namespace with it instead of `ip netns exec`, because `ip netns exec` remounts
+        # `/sys` as a namespace-private sysfs and the daemon inside then cannot see the cgroup
+        # v2 unified hierarchy its `pname` hooks attach to.
+        run: |
+          set -euo pipefail
+          retry() {
+            for attempt in 1 2 3; do
+              if "$@"; then return 0; fi
+              echo "::warning::attempt $attempt failed: $*" >&2
+              sleep $((attempt * 10))
+            done
+            return 1
+          }
+          retry sudo apt-get update
+          retry sudo apt-get install -y --no-install-recommends \
+            nftables curl clang dnsmasq busybox util-linux
       - name: Build the E2E test binary and the daemon
         run: |
+          set -euo pipefail
           cargo build -p daer-cli --bin daer --locked
-          cargo test -p daer-tests --test e2e --no-run --locked
+          cargo test -p daer-tests --test e2e --no-run --locked --message-format=json \
+            | grep -E '"executable": *"[^"]+"' \
+            | tail -n 1 \
+            | sed -E 's/.*"executable": *"([^"]+)".*/\1/' > /tmp/e2e-path
+          cat /tmp/e2e-path
+          test -s /tmp/e2e-path
+          test -x "$(cat /tmp/e2e-path)"
       - name: Build the datapath object
         run: cargo xtask ebpf
       - name: Transparent data path, private ingress, and SIGHUP
@@ -168,8 +302,7 @@ jobs:
           DAER_NETNS_TEST: "1"
         run: |
           set -euo pipefail
-          binary="$(find target/debug -type f -name 'e2e-*' -perm -u+x \
-            -printf '%T@ %p\n' | sort -nr | sed -n '1s/^[^ ]* //p')"
+          binary="$(tail -n 1 /tmp/e2e-path)"
           sudo --preserve-env=DAER_NETNS_TEST "$binary" --nocapture --test-threads=1 \
             control_transparent:: \
             control_transparent_udp4:: \
@@ -188,12 +321,16 @@ jobs:
   # fast job must not wait for.
   ebpf-object:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: Install clang
-        run: sudo apt-get update && sudo apt-get install -y clang
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang
       - name: Build the datapath object
         run: cargo xtask ebpf
       - name: Install nextest

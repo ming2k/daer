@@ -3,23 +3,27 @@
 This page is the release gate for putting `daer` in front of real traffic. It is not a
 feature list. A build that passes unit tests is not automatically a production build.
 
-> **Current verdict (2026-11-26): release candidate for staging; not certified for general
+> **Current verdict (2026-11-28): release candidate for staging; not certified for general
 > traffic.**
 >
 > `0.1.4` is the current patch release; `0.1.0` was the first tagged release
 > candidate. The build and unprivileged contract is green, and the userspace ingress,
 > private-ingress lifecycle and restart behaviour pass inside a disposable user namespace.
-> The privileged delivery, `SIGKILL`, systemd lifecycle, UDP
-> two-namespace and soak gates have not been run on a target Linux 6.6+ host, and the known
-> gaps below still exclude several production claims.
+> The privileged delivery, `SIGKILL`, systemd lifecycle, arm64 and soak gates have not been run
+> on a target Linux 6.6+ host, and the known gaps below still exclude several production
+> claims.
 >
-> Current evidence (2026-11-26): `cargo nextest run --workspace --locked` (1056 passed,
-> 16 skipped), `cargo test --workspace --doc --locked`, `cargo build --release --workspace
-> --locked`, `cargo +1.95.0 check --workspace --all-targets --locked`, `cargo deny check`,
-> `cargo xtask preflight`, and the `control_netns_lifecycle` plus IPv4/IPv6 TCP
-> `control_transparent` cases pass under `unshare -Urnm`. The kernel gate includes the six
-> cgroup v2 `pname` hooks. The two-namespace IPv4/IPv6 UDP cases and all target-host runs are
-> still pending.
+> Current evidence (2026-11-28): `cargo nextest run --workspace --locked` (860 unit + 135
+> integration passed), `cargo test --workspace --doc --locked`, `cargo build --release
+> --workspace --locked`, `cargo deny check`, `cargo xtask abi/events/incident --check`,
+> `cargo xtask preflight`, and — under `unshare -Urnm` — the `control_netns_lifecycle`,
+> IPv4/IPv6 TCP `control_transparent`, **both two-namespace UDP cases**
+> (`control_transparent_udp4/6`), `cli_live` and `cli_reload` cases. The kernel gate includes
+> the six cgroup v2 `pname` hooks. `cargo xtask dist` produces the tarball, the `.deb` and the
+> datapath source archive, verified byte-for-byte reproducible; the `package` CI job does the
+> same on every push. The two-namespace UDP cases previously failed on every run (INC-0002);
+> they now pass locally under a user namespace, which is not the same as passing as root on a
+> target host.
 
 ## 1. What "production ready" means
 

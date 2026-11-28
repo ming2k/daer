@@ -365,9 +365,17 @@ impl Abi {
                 s.align
             );
             for field in &s.fields {
+                // `__builtin_offsetof`, not the `offsetof` macro: `headers/bpf_helpers.h`
+                // redefines `offsetof` as `(unsigned long)&((type *)0)->member` so CO-RE
+                // relocations keep working, and clang rejects that form inside a
+                // `_Static_assert` ("cast that performs the conversions of a
+                // reinterpret_cast is not allowed in a constant expression"). clang 15 — the
+                // compiler the release runner has — refuses the whole translation unit,
+                // which broke every release build that did not use a developer's newer
+                // clang. The builtin computes the same number and is a constant expression.
                 let _ = writeln!(
                     out,
-                    "_Static_assert(offsetof(struct {name}, {field}) == {offset}, \
+                    "_Static_assert(__builtin_offsetof(struct {name}, {field}) == {offset}, \
                      \"struct {name}.{field}: offset\");",
                     field = field.name,
                     offset = field.offset

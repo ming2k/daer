@@ -10,6 +10,7 @@ test reference. A record without a signal or a falsifier is rejected.
 | ID | Title | Status | Affected | Signal | Regression |
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | [INC-0001](0001-transparent-ingress.md) | Transparent ingress `NO_SOCKET`: five layers, one observable failure | resolved | 0.0.11 | `datapath.policy_deferred`, `bpf_stats.listener_assign_failed` | `tests/e2e/control_transparent.rs`, `tests/e2e/control_netns_lifecycle.rs` |
+| [INC-0002](0002-ci-red-on-every-push.md) | Every CI run was red: a 32 GiB allocation, a case list that discovered nothing, and a datagram listener on the wrong port | resolved | 0.0.2–0.1.4 | `daemon.udp_unavailable`, `flow.datagram_table_full` | `tests/e2e/ebpf_datapath.rs`, `tests/e2e/control_transparent_udp4.rs`, `tests/e2e/control_transparent_udp6.rs`, `crates/daer-routing/src/drb.rs` |
 
 ## Record template
 

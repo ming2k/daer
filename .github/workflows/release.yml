@@ -1,0 +1,186 @@
+name: release
+
+# Publishing is a consequence of a tag, not a manual step:
+#
+#   git tag vX.Y.Z && git push origin vX.Y.Z
+#
+# builds, verifies and publishes in one run, and a release that failed verification leaves no
+# release behind. `workflow_dispatch` runs the same build and verification as a dry run: it
+# produces the artifacts as workflow artifacts and never creates a release.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+  # Reproducible artifacts: a fixed mtime in every archive member and in the gzip header.
+  SOURCE_DATE_EPOCH: "0"
+
+permissions:
+  contents: read
+
+jobs:
+  # The tag is the version. A release whose artifacts disagree with it is worse than no
+  # release, because an upgrade would install a differently versioned binary.
+  #
+  # This is the one place the version is resolved, so the build jobs cannot disagree with it:
+  # a tag supplies it, a dispatch run falls back to the workspace's own version.
+  version:
+    runs-on: ubuntu-22.04
+    outputs:
+      value: ${{ steps.resolve.outputs.value }}
+      is_tag: ${{ steps.resolve.outputs.is_tag }}
+    steps:
+      - uses: actions/checkout@v5
+      - name: Resolve the version
+        id: resolve
+        run: |
+          set -euo pipefail
+          workspace="$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)"
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            tag="${GITHUB_REF_NAME#v}"
+            echo "tag=$tag workspace=$workspace"
+            test "$tag" = "$workspace" || {
+              echo "::error::tag $GITHUB_REF_NAME does not match the workspace version $workspace"
+              exit 1
+            }
+            echo "value=$tag" >> "$GITHUB_OUTPUT"
+            echo "is_tag=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "not a tag; building the workspace version $workspace as a dry run"
+            echo "value=$workspace" >> "$GITHUB_OUTPUT"
+            echo "is_tag=false" >> "$GITHUB_OUTPUT"
+          fi
+      - name: The changelog names the release
+        run: |
+          set -euo pipefail
+          version="${{ steps.resolve.outputs.value }}"
+          grep -q "^## \[${version}\]" CHANGELOG.md || {
+            echo "::error::CHANGELOG.md has no section for ${version}"
+            exit 1
+          }
+      - name: The packaging plan carries the same version
+        run: |
+          set -euo pipefail
+          version="${{ steps.resolve.outputs.value }}"
+          grep -q "^version = \"${version}\"$" packaging/daer.plan.toml || {
+            echo "::error::packaging/daer.plan.toml names a different version"
+            exit 1
+          }
+
+  # The artifacts are built on the *oldest* glibc the release claims to support. A binary
+  # built on a newer runner links against newer symbol versions, and the failure is not at
+  # build time: the first user on an older distribution gets "GLIBC_2.39 not found".
+  # ubuntu-22.04 is glibc 2.35, which is what the .deb's `Depends: libc6 (>= 2.35)` promises
+  # and what `crates/xtask/src/dist.rs` asserts.
+  build:
+    name: build ${{ matrix.arch }}
+    needs: version
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-22.04
+            arch: x86_64
+          - runner: ubuntu-22.04-arm
+            arch: aarch64
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      # clang-15 is what Ubuntu 22.04 ships, and it is the compiler the committed headers
+      # must build with — `headers/bpf_helpers.h` redefines `offsetof`, which clang 15
+      # rejects inside `_Static_assert`. A release that builds only with a developer's newer
+      # clang is a release nobody can reproduce.
+      #
+      # `bpftool` is deliberately not installed: `cargo xtask ebpf` compiles against the
+      # vendored `ebpf/kern/headers`, and Ubuntu 22.04 has no `bpftool` package at all. The
+      # target host is where a BTF dump is needed, and `build-object.sh` does it there.
+      - name: Install the build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang
+          clang --version
+      - name: Generate the kernel ABI and the datapath object
+        run: |
+          cargo run --locked --package xtask -- ebpf
+          # The release object is the one the packaged unit loads; validating it here means a
+          # release never publishes an object `daer check` would reject.
+          cargo run --locked --package xtask -- preflight
+      - name: Build the release binaries
+        run: cargo build --release --locked -p daer-cli -p daer-drb --bins
+      - name: Package the artifacts
+        run: |
+          cargo run --locked --package xtask -- dist \
+            --out dist \
+            --version "${{ needs.version.outputs.value }}"
+      - name: Verify what was packaged
+        run: |
+          set -euo pipefail
+          cd dist
+          ls -l
+          # The archive must contain the three paths the service unit and the operator
+          # instructions name; an archive missing one installs a daemon that cannot start.
+          tarball="$(ls daer-*-linux-gnu.tar.gz)"
+          tar -tzf "$tarball" > /tmp/tarball.list
+          grep -qx './usr/bin/daer' /tmp/tarball.list
+          grep -qx './usr/lib/daer/datapath.bpf.o' /tmp/tarball.list
+          grep -qx './usr/lib/systemd/system/daer.service' /tmp/tarball.list
+          # Extract and run the binary this job just built: a truncated or wrongly packed
+          # tree is caught here rather than by the first user.
+          mkdir -p /tmp/verify
+          tar -C /tmp/verify -xzf "$tarball"
+          /tmp/verify/usr/bin/daer version
+          /tmp/verify/usr/bin/daer check --config /tmp/verify/etc/daer/config.toml \
+            --object /tmp/verify/usr/lib/daer/datapath.bpf.o
+          # The Debian package must be installable metadata, not just an `ar` file.
+          deb="$(ls daer_*.deb)"
+          dpkg-deb --info "$deb" > /dev/null
+          dpkg-deb --extract "$deb" /tmp/verify-deb
+          test -x /tmp/verify-deb/usr/bin/daer
+          # `daer version` must name the version the archive is named for.
+          /tmp/verify/usr/bin/daer version | grep -F "daer ${{ needs.version.outputs.value }} " \
+            || { echo "::error::the built binary's version disagrees with the artifact name"; exit 1; }
+          # Both spellings: the tarballs use `daer-`, the Debian package uses `daer_`.
+          sha256sum daer-* daer_* > "SHA256SUMS-${{ matrix.arch }}"
+      - uses: actions/upload-artifact@v5
+        with:
+          name: dist-${{ matrix.arch }}
+          path: |
+            dist/daer*
+            dist/SHA256SUMS-*
+          if-no-files-found: error
+
+  publish:
+    # Only a tag publishes. A `workflow_dispatch` run builds and verifies the artifacts and
+    # stops there: a release needs a tag to attach to, and creating one implicitly would make
+    # "the tag is the version" a claim the run cannot check.
+    if: needs.version.outputs.is_tag == 'true'
+    needs: [build, version]
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v5
+        with:
+          pattern: dist-*
+          merge-multiple: true
+          path: dist
+      - name: Combine the checksums
+        run: |
+          set -euo pipefail
+          cd dist
+          ls -l
+          cat SHA256SUMS-* | sort -k2 | uniq > SHA256SUMS
+          rm -f SHA256SUMS-*
+          cat SHA256SUMS
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/daer*
+            dist/SHA256SUMS
+          generate_release_notes: true
+          draft: false
+          prerelease: ${{ contains(needs.version.outputs.value, '-rc') }}

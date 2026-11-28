@@ -359,8 +359,13 @@ impl DrbSet {
         let v4_bytes = v4_count
             .checked_mul(8)
             .ok_or(DrbError::InvalidLayout("IPv4 interval count overflows"))?;
-        let mut v4_intervals = Vec::with_capacity(v4_count);
+        // The slice is resolved **before** the allocation. `v4_count` is untrusted header
+        // data, so `Vec::with_capacity(v4_count)` on its own is an allocation the file does
+        // not justify: a header claiming `u32::MAX` entries asked for 32 GiB and aborted the
+        // process on any host without overcommit. Bounds-checking first makes the capacity a
+        // function of the payload that actually exists.
         let mut cur = payload_slice(bytes, v4_offset, v4_bytes, "IPv4 intervals")?;
+        let mut v4_intervals = Vec::with_capacity(v4_count);
         for _ in 0..v4_count {
             let start = u32::from_le_bytes(cur[0..4].try_into().unwrap());
             let end = u32::from_le_bytes(cur[4..8].try_into().unwrap());
@@ -374,8 +379,8 @@ impl DrbSet {
         let v6_bytes = v6_count
             .checked_mul(32)
             .ok_or(DrbError::InvalidLayout("IPv6 interval count overflows"))?;
-        let mut v6_intervals = Vec::with_capacity(v6_count);
         let mut cur = payload_slice(bytes, v6_offset, v6_bytes, "IPv6 intervals")?;
+        let mut v6_intervals = Vec::with_capacity(v6_count);
         for _ in 0..v6_count {
             let start = u128::from_le_bytes(cur[0..16].try_into().unwrap());
             let end = u128::from_le_bytes(cur[16..32].try_into().unwrap());

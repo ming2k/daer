@@ -923,4 +923,19 @@ async fn the_datagram_relay_is_wired_into_the_daemon() {
         "IPv4 and IPv6 UDP must be distinct sockets; one dual-stack socket cannot be \
          assigned to both flow families"
     );
+    // The falsifier for the defect that kept the two-namespace UDP gates red: the datagram
+    // listener bound a **second** ephemeral port, while every redirect names the single port
+    // `tproxy to :<daemon.port>` carries. The datagram then reached a socket nobody had
+    // redirected to, and `daer status` reported `datagram: all zeros` while the client timed
+    // out. Nothing in the relay could notice, because the relay only ever sees what its own
+    // socket receives.
+    let datagrams = daemon
+        .datagrams
+        .as_ref()
+        .expect("the daemon owns a datagram ingress");
+    assert_eq!(
+        datagrams.port(),
+        Some(daemon.port),
+        "the datagram listener must share the TCP listener's port; a redirect can only name one"
+    );
 }

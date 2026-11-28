@@ -47,14 +47,27 @@ The release build is deliberately stripped and `panic = "abort"`. The forensic b
 line tables and unwinding so the panic hook and the RAII cleanup paths can produce evidence;
 use it only to explain a failure, never as the artifact you deploy.
 
-`cargo xtask ebpf` needs a `vmlinux.h` that matches the kernel it will be loaded on. It is
-per-kernel and is not vendored:
+`cargo xtask ebpf` compiles against `ebpf/kern/headers/vmlinux.h`, which **is** vendored — one
+snapshot per architecture (`vmlinux-arm64.h`, `vmlinux-riscv.h`, …), written by `bpftool` on a
+kernel of that architecture. A snapshot is a fixture, not a promise: the datapath sets
+`BPF_NO_PRESERVE_ACCESS_INDEX`, so the struct offsets it reads are the snapshot's offsets, and a
+kernel whose layout differs will refuse the object in the verifier. Rebuild the header where the
+object will run when that happens:
 
 ```bash
 mkdir -p ebpf/kern/headers
 bpftool btf dump file /sys/kernel/btf/vmlinux format c > ebpf/kern/headers/vmlinux.h
 cargo xtask ebpf
 ```
+
+That is exactly what `daer-datapath-*-src.tar.gz`'s `build-object.sh` does on an installed host;
+[Deployment § Build](../how-to/deployment.md#prebuilt-linux-artifacts) is the operator view.
+
+`cargo xtask dist` is the release producer: it stages the same tree `cargo xtask install`
+writes, adds the distribution files, and emits the tarball, the `.deb` and the datapath source
+archive. It writes to `target/dist` by default (`--out`, `--version`). The `package` CI job runs
+it on every push, including a byte-for-byte reproducibility diff, so a packager that cannot run
+is caught by a merge rather than by a tag.
 
 The ABI is generated, not hand-written (ADR-0021). `ebpf/abi.toml` is the only place a map name,
 program name, discriminant or struct layout is declared, and `cargo xtask abi` writes both

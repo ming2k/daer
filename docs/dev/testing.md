@@ -31,10 +31,19 @@ crate owns its unit tests, and every skip has an owner.**
 | **L1 doc** | Do the examples an operator copies actually compile? | rustdoc fences | `cargo test --workspace --doc` | `test` job |
 | **L2 integration** | Do the real components compose across their seam? | `tests/integration/` | `cargo nextest run --workspace -E 'binary(integration)'` | `integration` job |
 | **L3 E2E** | Does a real process, a real redirect, and the real kernel produce the client-visible result? | `tests/e2e/` | `cargo nextest run --workspace -E 'binary(e2e)'` | `kernel-datapath`, `e2e-ingress`, `ebpf-object` jobs |
+| **L4 artifact** | Does the thing a user downloads install and start? | `cargo xtask dist` output | `cargo xtask dist --out dist` | `package` job, and `release` on a tag |
 | **Soak / delivery** | Does it survive sustained traffic and a real node? | `scripts/delivery-check.sh` + site config | `sudo scripts/delivery-check.sh` | release gate, not per-PR |
 
 nextest has no doctest support. `cargo test --workspace --doc` is the one native Cargo command
 in the test flow, and it exists because nextest cannot replace it.
+
+The artifact layer is newer than the pyramid and exists because of INC-0002: `packaging/`
+and the object compile were only exercised by the release workflow, on a tag, so a packager
+that could not run remained undetected until the release. The `package` job now produces the
+three release artifacts on every push, unpacks them, runs `daer check` against the installed
+configuration and object, and diffs two consecutive runs to prove the archives are
+byte-for-byte reproducible. It is not a test of the product's behaviour; it is a test of the
+thing an operator actually downloads.
 
 ---
 

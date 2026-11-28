@@ -50,3 +50,18 @@ This creates several decisive architectural contradictions:
 - **Elimination of false-positive connection drops**: External services on port 12345 (or any previously configured port) are proxied normally.
 - **Smaller kernel ABI**: `struct daer_param` shrinks by 4 bytes; unused parameters are completely purged.
 - **Breaking change**: Existing configuration files containing `tproxy-port` must remove the field.
+
+## Amendment — one port, chosen once (2026-11-28)
+
+Decision 2 above said both listeners bind port `0`. Implemented literally, that gave the TCP
+listener and the datagram listener **two different** ephemeral ports, while `daemon.port` — the
+single number the documented `tproxy to :<port>` topology, `daer status` and the privileged UDP
+tests all name — reported only the TCP one. A redirected datagram then arrived at a port with no
+UDP listener and was dropped before the relay could even count it (INC-0002).
+
+The intent of the decision is "the operator does not choose a port", not "each socket chooses
+its own". The port is still ephemeral and still not a configuration key; it is now chosen
+**once**, by the TCP listener, and the datagram listener binds the same number. TCP and UDP have
+disjoint port spaces, so this is legal and is what a single `tproxy to :<port>` rule requires.
+`TransparentDatagramListener::bind_with_options` therefore takes the port to bind, and
+`the_datagram_relay_is_wired_into_the_daemon` asserts the two agree.
