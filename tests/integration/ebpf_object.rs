@@ -127,6 +127,37 @@ fn the_routing_tables_are_arrays_the_harness_can_address() {
     );
 }
 
+/// The mark assertion in the C self-checks must read `cb[0]` the way the datapath does.
+///
+/// `set_tproxy_cb` writes `TPROXY_MARK | (kind << 28)` — the listener kind rides in the high
+/// nibble — and `tproxy_daer0peer_ingress` reads it back as `(cb0 & 0x0fffffff)`. The checks in
+/// `bpf_test.h` compared the whole word and rejected every redirect the datapath produced, which
+/// is 20 of 57 cases. A source check keeps the two in step: the mask is the contract.
+#[test]
+fn the_datapath_self_checks_mask_the_listener_kind_out_of_the_mark() {
+    let checks =
+        std::fs::read_to_string(crate::common::workspace_path("ebpf/kern/tests/bpf_test.h"))
+            .expect("the C self-checks are readable");
+    let redirect =
+        std::fs::read_to_string(crate::common::workspace_path("ebpf/kern/src/redirect.h"))
+            .expect("the tproxy tag writer is readable");
+
+    // The writer puts the kind in the high nibble, so the mask is not optional.
+    assert!(
+        redirect.contains("TPROXY_MARK | (kind << 28)"),
+        "set_tproxy_cb no longer packs the listener kind into cb[0]; this check needs revisiting"
+    );
+    assert!(
+        !checks.contains("skb->cb[0] != TPROXY_MARK"),
+        "a self-check compares the whole cb[0]: the high nibble is the listener kind, so this \
+         rejects every redirect"
+    );
+    assert!(
+        checks.contains("(skb->cb[0] & 0x0fffffff) != TPROXY_MARK"),
+        "no self-check masks cb[0] before comparing it with TPROXY_MARK"
+    );
+}
+
 #[test]
 fn flow_state_maps_use_lru_eviction() {
     // Regression test for routing_handoff_map exhaustion (ENOBUFS on UDP :53 after long

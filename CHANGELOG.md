@@ -28,6 +28,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `check` are chained, and `test_architecture`'s source gate fails when `run_case` stops
   threading it — the check needs no capability, so the defect cannot hide until a privileged
   run.
+- **The C self-checks read the tproxy mark the way the datapath writes it.** `set_tproxy_cb`
+  packs the listener kind into the high nibble of `cb[0]` and
+  `tproxy_daer0peer_ingress` compares `(cb0 & 0x0fffffff)`, but the `check_*` helpers compared
+  the whole word — so every case that expected a redirect (20 of 57) failed on its own
+  assertion. The mask now matches, and `ebpf_object` asserts the two spellings stay in step.
 - **The LPM template is the inner map, as the reference harness had it.** `bpf_test.c`'s
   `setup` programs write their prefixes into `unused_lpm_type` and then read them back through
   `lpm_array_map[slot]`; the slot must therefore hold *that* map. A freshly created trie of the

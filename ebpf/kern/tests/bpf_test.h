@@ -301,8 +301,11 @@ check_redirect_non_syn_tcp(struct __sk_buff *skb)
 		return DAER_TC_DROP;
 	}
 
-	if (skb->cb[0] != TPROXY_MARK) {
-		bpf_printk("skb->cb[0] != TPROXY_MARK\n");
+	/* The high nibble of cb[0] carries the listener kind (`set_tproxy_cb`), and
+	 * `tproxy_daer0peer_ingress` reads the mark the same way: masked. Asserting
+	 * equality rejected every redirect the datapath produced. */
+	if ((skb->cb[0] & 0x0fffffff) != TPROXY_MARK) {
+		bpf_printk("skb->cb[0] & 0x0fffffff != TPROXY_MARK\n");
 		return DAER_TC_DROP;
 	}
 
@@ -334,8 +337,11 @@ check_redirect_with_listener_l4proto(struct __sk_buff *skb,
 		return DAER_TC_DROP;
 	}
 
-	if (skb->cb[0] != TPROXY_MARK) {
-		bpf_printk("skb->cb[0] != TPROXY_MARK\n");
+	/* The high nibble of cb[0] carries the listener kind (`set_tproxy_cb`), and
+	 * `tproxy_daer0peer_ingress` reads the mark the same way: masked. Asserting
+	 * equality rejected every redirect the datapath produced. */
+	if ((skb->cb[0] & 0x0fffffff) != TPROXY_MARK) {
+		bpf_printk("skb->cb[0] & 0x0fffffff != TPROXY_MARK\n");
 		return DAER_TC_DROP;
 	}
 
@@ -369,8 +375,11 @@ check_redirect_with_listener_l4proto_and_track_ipv4(struct __sk_buff *skb,
 		return DAER_TC_DROP;
 	}
 
-	if (skb->cb[0] != TPROXY_MARK) {
-		bpf_printk("skb->cb[0] != TPROXY_MARK\n");
+	/* The high nibble of cb[0] carries the listener kind (`set_tproxy_cb`), and
+	 * `tproxy_daer0peer_ingress` reads the mark the same way: masked. Asserting
+	 * equality rejected every redirect the datapath produced. */
+	if ((skb->cb[0] & 0x0fffffff) != TPROXY_MARK) {
+		bpf_printk("skb->cb[0] & 0x0fffffff != TPROXY_MARK\n");
 		return DAER_TC_DROP;
 	}
 
@@ -754,8 +763,8 @@ check_routing_ipv4_tcp_state(struct __sk_buff *skb,
 	}
 
 	if (expected_status_code == DAER_TC_REDIRECT) {
-		if (skb->cb[0] != TPROXY_MARK) {
-			bpf_printk("skb->cb[0] != TPROXY_MARK\n");
+		if ((skb->cb[0] & 0x0fffffff) != TPROXY_MARK) {
+			bpf_printk("skb->cb[0] & 0x0fffffff != TPROXY_MARK\n");
 			return DAER_TC_DROP;
 		}
 
@@ -980,8 +989,8 @@ check_routing_ipv6_tcp_state(struct __sk_buff *skb,
 	}
 
 	if (expected_status_code == DAER_TC_REDIRECT) {
-		if (skb->cb[0] != TPROXY_MARK) {
-			bpf_printk("skb->cb[0] != TPROXY_MARK\n");
+		if ((skb->cb[0] & 0x0fffffff) != TPROXY_MARK) {
+			bpf_printk("skb->cb[0] & 0x0fffffff != TPROXY_MARK\n");
 			return DAER_TC_DROP;
 		}
 		if (skb->cb[1] != IPPROTO_TCP) {
