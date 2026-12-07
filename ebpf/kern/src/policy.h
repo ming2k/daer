@@ -4,31 +4,9 @@
 // Part of the datapath translation unit. See ADR-0024 for why the split is by
 // map ownership and attach domain rather than by directory convention.
 
-struct route_ctx {
-	__u32 flag[8];
-	__u8 is_wan;
-	__be32 mac[4];
-	__u16 h_dport;
-	__u16 h_sport;
-	__s64 result;
-	struct lpm_key lpm_key_saddr, lpm_key_daddr, lpm_key_mac;
-	__u32 domain_word_idx;
-	__u32 domain_word_bits;
-	__u32 routing_epoch_slot;
-	bool domain_word_cached;
-	__u8 route_state;
-};
-
 struct route_loop_ctx {
 	struct route_ctx *work;
 };
-
-struct {
-	__uint(type, BPF_MAP_TYPE_PERCPU_ARRAY);
-	__type(key, __u32);
-	__type(value, struct route_ctx);
-	__uint(max_entries, 1);
-} route_ctx_scratch_map SEC(".maps");
 
 enum route_state_flags {
 	ROUTE_STATE_BAD_RULE = 1U << 0,
@@ -36,49 +14,6 @@ enum route_state_flags {
 	ROUTE_STATE_MUST = 1U << 2,
 	ROUTE_STATE_DNS_QUERY = 1U << 3,
 };
-
-struct wan_egress_route_scratch {
-	__u32 flag[8];
-	__be32 mac_be[4];
-	__u8 is_wan;
-	__u8 must_val;
-	__u8 mac[6];
-};
-
-struct {
-	__uint(type, BPF_MAP_TYPE_PERCPU_ARRAY);
-	__type(key, __u32);
-	__type(value, struct wan_egress_route_scratch);
-	__uint(max_entries, 1);
-} wan_egress_route_scratch_map SEC(".maps");
-
-// Per-CPU scratch to tunnel conntrack args past the BPF 5-argument limit.
-#define CT_ARGS_HAS_ROUTING  BIT(0)
-#define CT_ARGS_HAS_MAC      BIT(1)
-#define CT_ARGS_HAS_PNAME    BIT(2)
-/* Set by __mark_tcp_seen when a pure SYN reached a live ACTIVE flow and must
-  * not rewrite its routing decision or reply binding . */
-#define CT_ARGS_REBIND_LOCKED BIT(3)
-
-struct conntrack_args {
-	__u8 flags;        // CT_ARGS_HAS_* bitmask
-	__u8 outbound;
-	__u8 must;
-	__u8 dscp;
-	__u32 mark;
-	__u32 pid;
-	__u8 mac[6];
-	__u8 routing_epoch_slot;
-	__u8 padding;
-	__u8 pname[TASK_COMM_LEN];
-};
-
-struct {
-	__uint(type, BPF_MAP_TYPE_PERCPU_ARRAY);
-	__type(key, __u32);
-	__type(value, struct conntrack_args);
-	__uint(max_entries, 1);
-} conntrack_args_map SEC(".maps");
 
 static __always_inline void
 conntrack_args_set(struct conntrack_args *a,
@@ -358,12 +293,11 @@ static __noinline __s64 route(const __u32 *flag, const void *l4hdr,
 #define _is_wan flag[7]
 #define _dscp flag[6]
 
-	__u32 scratch_key = 0;
-	struct route_ctx *ctx =
-		bpf_map_lookup_elem(&route_ctx_scratch_map, &scratch_key);
+	struct daer_percpu_scratch *percpu = get_percpu_scratch();
 
-	if (!ctx)
+	if (!percpu)
 		return -EFAULT;
+	struct route_ctx *ctx = &percpu->route_ctx;
 
 	__builtin_memset(ctx, 0, sizeof(*ctx));
 	__builtin_memcpy(ctx->flag, flag, sizeof(ctx->flag));

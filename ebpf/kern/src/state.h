@@ -5,6 +5,16 @@
 // map ownership and attach domain rather than by directory convention.
 
 // Sockmap:
+// Outbound Connectivity Map:
+// Key format: outbound_id * 6 + domain * 2 + ipversion
+// domain: 0=TCP, 1=DNS UDP, 2=data UDP; ipversion: 0=IPv4, 1=IPv6
+struct {
+	__uint(type, BPF_MAP_TYPE_ARRAY);
+	__type(key, __u32);
+	__type(value, __u32); // true, false
+	__uint(max_entries, 1536); // 256 outbounds * 3 domains * 2 ipversions
+} outbound_connectivity_map SEC(".maps");
+
 struct {
 	__uint(type, BPF_MAP_TYPE_SOCKMAP);
 	__type(key, __u32); // 0 is tcp4, 1 is udp4, 2 is tcp6, 3 is udp6.
@@ -139,7 +149,7 @@ struct map_lpm_type {
 	__uint(max_entries, MAX_LPM_SIZE);
 	__uint(key_size, sizeof(struct lpm_key));
 	__uint(value_size, sizeof(__u32));
-} unused_lpm_type SEC(".maps");
+} lpm_trie_template SEC(".maps");
 
 struct {
 	__uint(type, BPF_MAP_TYPE_ARRAY_OF_MAPS);
@@ -426,11 +436,84 @@ struct parse_transport_ctx {
 	__u8 pad;
 };
 
+struct parsed_packet {
+	struct ethhdr ethh;
+	struct tuples tuples;
+	struct tcphdr tcph;
+	struct udphdr udph;
+	__u8 l4proto;
+	__u8 listener_l4proto;
+	__u8 handoff_required;
+	__u16 datapath_generation;
+};
+
+struct route_ctx {
+	__u32 flag[8];
+	__u8 is_wan;
+	__be32 mac[4];
+	__u16 h_dport;
+	__u16 h_sport;
+	__s64 result;
+	struct lpm_key lpm_key_saddr, lpm_key_daddr, lpm_key_mac;
+	__u32 domain_word_idx;
+	__u32 domain_word_bits;
+	__u32 routing_epoch_slot;
+	bool domain_word_cached;
+	__u8 route_state;
+};
+
+struct wan_egress_route_scratch {
+	__u32 flag[8];
+	__be32 mac_be[4];
+	__u8 is_wan;
+	__u8 must_val;
+	__u8 mac[6];
+};
+
+// Per-CPU scratch to tunnel conntrack args past the BPF 5-argument limit.
+#define CT_ARGS_HAS_ROUTING   BIT(0)
+#define CT_ARGS_HAS_MAC       BIT(1)
+#define CT_ARGS_HAS_PNAME     BIT(2)
+/* Set by __mark_tcp_seen when a pure SYN reached a live ACTIVE flow and must
+ * not rewrite its routing decision or reply binding. */
+#define CT_ARGS_REBIND_LOCKED BIT(3)
+
+struct conntrack_args {
+	__u8 flags;        // CT_ARGS_HAS_* bitmask
+	__u8 outbound;
+	__u8 must;
+	__u8 dscp;
+	__u32 mark;
+	__u32 pid;
+	__u8 mac[6];
+	__u8 routing_epoch_slot;
+	__u8 padding;
+	__u8 pname[TASK_COMM_LEN];
+};
+
+/* Unified per-CPU scratchpad for the non-preemptible TC datapath.
+ * Each subsystem owns a distinct field so nested stages (e.g. packet parsing
+ * inside ingress/egress, routing inside wan_egress) never alias. */
+struct daer_percpu_scratch {
+	struct parse_transport_ctx parse_ctx;
+	struct parsed_packet pkt;
+	struct route_ctx route_ctx;
+	struct wan_egress_route_scratch wan_egress_route;
+	struct conntrack_args conntrack_args;
+};
+
 struct {
 	__uint(type, BPF_MAP_TYPE_PERCPU_ARRAY);
 	__type(key, __u32);
-	__type(value, struct parse_transport_ctx);
+	__type(value, struct daer_percpu_scratch);
 	__uint(max_entries, 1);
-} parse_ctx_scratch_map SEC(".maps");
+} percpu_scratch_map SEC(".maps");
+
+static __always_inline struct daer_percpu_scratch *get_percpu_scratch(void)
+{
+	__u32 key = 0;
+
+	return bpf_map_lookup_elem(&percpu_scratch_map, &key);
+}
 
 

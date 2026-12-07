@@ -135,9 +135,10 @@ fn the_routing_tables_are_arrays_the_harness_can_address() {
 /// is 20 of 57 cases. A source check keeps the two in step: the mask is the contract.
 #[test]
 fn the_datapath_self_checks_mask_the_listener_kind_out_of_the_mark() {
-    let checks =
-        std::fs::read_to_string(crate::common::workspace_path("ebpf/kern/tests/bpf_test.h"))
-            .expect("the C self-checks are readable");
+    let checks = std::fs::read_to_string(crate::common::workspace_path(
+        "ebpf/kern/tests/helpers/check.h",
+    ))
+    .expect("the C self-checks are readable");
     let redirect =
         std::fs::read_to_string(crate::common::workspace_path("ebpf/kern/src/redirect.h"))
             .expect("the tproxy tag writer is readable");
@@ -288,4 +289,250 @@ fn param_layout_is_what_the_c_struct_expects() {
     assert_eq!(std::mem::size_of::<daer_ebpf::RuntimeParam>(), 28);
     let param = daer_ebpf::RuntimeParam::default();
     assert_eq!(param.as_bytes().len(), 28);
+}
+
+#[test]
+fn datapath_translation_unit_contains_no_logic_and_single_scratch_map() {
+    // ADR-0024: `datapath.bpf.c` is strictly the include list + license + assertions.
+    let tu = std::fs::read_to_string(crate::common::workspace_path("ebpf/kern/datapath.bpf.c"))
+        .expect("datapath.bpf.c is readable");
+    for (idx, raw) in tu.lines().enumerate() {
+        let line = raw.trim();
+        if line.is_empty() || line.starts_with("//") || line.starts_with("#include") {
+            continue;
+        }
+        assert!(
+            line.starts_with("char __license[] SEC(\"license\")"),
+            "datapath.bpf.c:{} contains unexpected non-include logic (ADR-0024): {line}",
+            idx + 1
+        );
+    }
+
+    // Only one per-CPU scratch map (`percpu_scratch_map`) may exist in the production object.
+    let Some(object) = parsed_object() else {
+        eprintln!("skipping map check: run `cargo xtask ebpf` to build target/ebpf/datapath.bpf.o");
+        return;
+    };
+    let percpu_arrays: Vec<&str> = object
+        .maps
+        .iter()
+        .filter(
+            |(_, map)| map.map_type() == 6, /* BPF_MAP_TYPE_PERCPU_ARRAY */
+        )
+        .map(|(name, _)| name.as_str())
+        .collect();
+    assert_eq!(
+        percpu_arrays,
+        vec![daer_ebpf::names::map::PERCPU_SCRATCH],
+        "expected a single unified per-CPU scratch map"
+    );
+}
+
+#[test]
+fn core_relocations_are_present_and_apply_to_host_btf() {
+    let Some(mut object) = parsed_object() else {
+        eprintln!("skipping: run `cargo xtask ebpf` to build target/ebpf/datapath.bpf.o");
+        return;
+    };
+
+    // Guard against accidentally dropping `__attribute__((preserve_access_index))` from
+    // `task_struct`/`mm_struct` in minimal `vmlinux.h`: `cgroup.h` relies on CO-RE for
+    // `BPF_CORE_READ(task, mm, arg_start)`.
+    let btf = object
+        .btf
+        .as_ref()
+        .expect("datapath object must carry .BTF");
+    assert!(
+        btf.id_by_type_name_kind("task_struct", aya_obj::btf::BtfKind::Struct)
+            .is_ok(),
+        "missing task_struct in .BTF"
+    );
+    assert!(
+        btf.id_by_type_name_kind("mm_struct", aya_obj::btf::BtfKind::Struct)
+            .is_ok(),
+        "missing mm_struct in .BTF"
+    );
+
+    assert!(
+        object.btf_ext.is_some(),
+        "datapath object must carry .BTF.ext"
+    );
+
+    if std::path::Path::new("/sys/kernel/btf/vmlinux").is_file() {
+        let sock_create = object
+            .programs
+            .get(daer_ebpf::names::program::WAN_CG_SOCK_CREATE)
+            .expect("cgroup/sock_create program");
+        let fn_key = sock_create.function_key();
+        let before_insns: Vec<(u8, i16, i32)> = object.functions[&fn_key]
+            .instructions
+            .iter()
+            .map(|i| (i.code, i.off, i.imm))
+            .collect();
+
+        let host_btf = aya_obj::btf::Btf::from_sys_fs().expect("host /sys/kernel/btf/vmlinux");
+        object
+            .relocate_btf(&host_btf)
+            .expect("CO-RE relocation against host kernel BTF must succeed");
+
+        // Falsifier: in minimal `vmlinux.h`, `task_struct::mm` and `mm_struct::arg_start`
+        // sit at offset 0, whereas on every real Linux kernel their offsets are nonzero.
+        // If `preserve_access_index` were accidentally removed, `relocate_btf` would be a
+        // no-op and the instruction stream would stay byte-identical.
+        let after_insns: Vec<(u8, i16, i32)> = object.functions[&fn_key]
+            .instructions
+            .iter()
+            .map(|i| (i.code, i.off, i.imm))
+            .collect();
+        assert_ne!(
+            before_insns, after_insns,
+            "CO-RE relocation against host BTF did not patch cgroup/sock_create; \
+             BPF_CORE_READ(task, mm, arg_start) relocations may have been dropped"
+        );
+    }
+}
+
+struct ScratchDir(PathBuf);
+
+impl ScratchDir {
+    fn new(tag: &str) -> Self {
+        let dir = std::env::temp_dir().join(format!("daer-ebpf-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("create scratch dir");
+        Self(dir)
+    }
+}
+
+impl Drop for ScratchDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+#[test]
+fn datapath_compiles_for_big_endian_bpfeb() {
+    if std::process::Command::new("clang")
+        .arg("--version")
+        .output()
+        .is_err()
+    {
+        eprintln!("skipping: clang not installed");
+        return;
+    }
+
+    let tmp = ScratchDir::new("bpfeb");
+    let out = tmp.0.join("datapath_be.bpf.o");
+    let kern = crate::common::workspace_path("ebpf/kern");
+    let output = std::process::Command::new("clang")
+        .args([
+            "-O2",
+            "-g",
+            "-Wall",
+            "-Werror",
+            "-Wno-missing-declarations",
+            "-target",
+            "bpfeb",
+            "-D__TARGET_ARCH_x86",
+            "-DMAX_MATCH_SET_LEN=1024",
+            "-I",
+        ])
+        .arg(&kern)
+        .arg("-c")
+        .arg(kern.join("datapath.bpf.c"))
+        .arg("-o")
+        .arg(&out)
+        .output()
+        .expect("run clang -target bpfeb");
+    assert!(
+        output.status.success(),
+        "big-endian bpfeb compile failed:\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
+fn datapath_compiles_against_host_btf_vmlinux_dump() {
+    let vmlinux_btf = std::path::Path::new("/sys/kernel/btf/vmlinux");
+    if !vmlinux_btf.is_file()
+        || std::process::Command::new("bpftool")
+            .arg("--version")
+            .output()
+            .is_err()
+        || std::process::Command::new("clang")
+            .arg("--version")
+            .output()
+            .is_err()
+    {
+        eprintln!("skipping: requires clang, bpftool, and /sys/kernel/btf/vmlinux");
+        return;
+    }
+
+    let tmp = ScratchDir::new("host-btf");
+    let root = &tmp.0;
+    std::fs::create_dir_all(root.join("headers")).expect("headers dir");
+    std::fs::create_dir_all(root.join("src")).expect("src dir");
+
+    let kern = crate::common::workspace_path("ebpf/kern");
+    for entry in std::fs::read_dir(&kern).expect("read ebpf/kern").flatten() {
+        let p = entry.path();
+        if p.is_file() {
+            std::fs::copy(&p, root.join(entry.file_name())).expect("copy root file");
+        }
+    }
+    for sub in ["headers", "src"] {
+        for entry in std::fs::read_dir(kern.join(sub))
+            .expect("read subdir")
+            .flatten()
+        {
+            let p = entry.path();
+            if p.is_file() {
+                std::fs::copy(&p, root.join(sub).join(entry.file_name())).expect("copy sub file");
+            }
+        }
+    }
+
+    let dump = std::process::Command::new("bpftool")
+        .args([
+            "btf",
+            "dump",
+            "file",
+            "/sys/kernel/btf/vmlinux",
+            "format",
+            "c",
+        ])
+        .output()
+        .expect("run bpftool btf dump");
+    assert!(
+        dump.status.success(),
+        "bpftool btf dump failed:\n{}",
+        String::from_utf8_lossy(&dump.stderr)
+    );
+    std::fs::write(root.join("headers/vmlinux.h"), &dump.stdout).expect("write dumped vmlinux.h");
+
+    let out = root.join("datapath_host_btf.bpf.o");
+    let compile = std::process::Command::new("clang")
+        .args([
+            "-O2",
+            "-g",
+            "-Wall",
+            "-Werror",
+            "-Wno-missing-declarations",
+            "-target",
+            "bpf",
+            "-D__TARGET_ARCH_x86",
+            "-DMAX_MATCH_SET_LEN=1024",
+            "-I",
+        ])
+        .arg(root)
+        .arg("-c")
+        .arg(root.join("datapath.bpf.c"))
+        .arg("-o")
+        .arg(&out)
+        .output()
+        .expect("run clang against host BTF vmlinux.h");
+    assert!(
+        compile.status.success(),
+        "compile against host BTF vmlinux.h failed:\n{}",
+        String::from_utf8_lossy(&compile.stderr)
+    );
 }

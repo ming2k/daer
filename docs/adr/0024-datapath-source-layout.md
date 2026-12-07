@@ -49,7 +49,7 @@ preference about directory names.
    | --- | --- | --- |
    | `packet.h` | *no maps* | pure functions over `(data, data_end)` |
    | `conn.h` | `conn_state_map`, `redirect_track` | shared by the tc hooks |
-   | `policy.h` | `routing_map`, `routing_meta_map`, `active_routing_epoch_map`, `lpm_array_map`, `unused_lpm_type`, `domain_routing_map`, `routing_handoff_map`, `outbound_connectivity_map` | shared by the tc hooks |
+   | `policy.h` | `routing_map`, `routing_meta_map`, `active_routing_epoch_map`, `lpm_array_map`, `lpm_trie_template`, `domain_routing_map`, `routing_handoff_map`, `outbound_connectivity_map` | shared by the tc hooks |
    | `redirect.h` | `listen_socket_map`, `daer_ifindex_map` | shared by the tc hooks |
    | `event.h` | `event_ringbuf`, `alive_block_rate_map`, `bpf_stats_map` | callable from anywhere |
    | `types.h` | *no maps* | the ABI structs every module uses |
@@ -119,12 +119,10 @@ preference about directory names.
   added to the packaging requirements in `docs/how-to/deployment.md`.
 - `datapath.bpf.c` is not a business-logic file and must not become one. Its length is the
   cheapest available proxy for "somebody put logic in the assembly file".
-- The scratch maps (`parse_ctx_scratch_map`, `pkt_scratch_map`, `route_ctx_scratch_map`,
-  `wan_egress_route_scratch_map`) are **retained by this ADR**. They exist because the
-  context structs are too large for the 512-byte stack, and whether a given one can be
-  replaced by a stack local is a question only the verifier answers. Removing them is a
-  separate change with its own falsifier; doing it here would couple a mechanical
-  reorganisation to an unverifiable behavioural risk.
+- The five per-CPU scratch maps were subsequently unified into a single
+  `percpu_scratch_map` in `state.h` (each subsystem owns a distinct field in
+  `struct daer_percpu_scratch` with zero aliasing), reducing kernel map count from 21 to 17
+  while preserving the 512-byte stack margin.
 
 ## Amendment (2026-11-14): inherited TCP offload and combined-role variants removed
 
@@ -145,3 +143,15 @@ The four combined-role classifiers (`lan_wan_egress_*`, `wan_lan_ingress_*`) wer
 removed. The supported topology is one role per interface; validation rejects an interface
 that appears in both `lan-interface` and `wan-interface`. A single-interface dual-role mode,
 if ever needed, must return as an explicit attach plan with its own test.
+
+## Amendment (2026-12-07): unified per-CPU scratch, shared WAN/LAN attach plan, and minimal `vmlinux.h`
+
+- The five separate per-CPU scratch maps were consolidated into `percpu_scratch_map` in
+  `state.h`, `outbound_connectivity_map` was moved from `preamble.h` into `state.h`, and
+  `unused_lpm_type` was renamed to `lpm_trie_template`.
+- The four combined-role TC hooks (`wan_lan_ingress_l2/l3`, `lan_wan_egress_l2/l3`) were
+  reinstated together with an explicit attach plan in `daer-control::datapath::partition_interface_roles`,
+  config/CLI acceptance of shared WAN+LAN interfaces, and dedicated unit + eBPF datapath tests.
+- `ebpf/kern/headers/vmlinux.h` was trimmed from a 156k-line kernel dump to a minimal
+  UAPI + CO-RE header with endianness guards and compile-time layout `_Static_assert` checks,
+  while remaining drop-in replaceable by `bpftool btf dump` in `build-object.sh`.

@@ -148,7 +148,7 @@ impl MapWriter for AyaWriter<'_> {
 ///
 /// # Why an inner map per entry
 ///
-/// `lpm_array_map` is `ARRAY_OF_MAPS` over `unused_lpm_type`, and the datapath looks a trie up
+/// `lpm_array_map` is `ARRAY_OF_MAPS` over `lpm_trie_template`, and the datapath looks a trie up
 /// by **the same index the match set has** (`ctx->routing_epoch_slot * MAX_MATCH_SET_LEN +
 /// match_set->index`). So the trie for entry `n` must live at `lpm_array_map[slot * MAX + n]`,
 /// and there is no way to express that with a single shared trie.
@@ -175,7 +175,7 @@ pub fn publish_lpm(
         .map_err(|error| std::io::Error::other(format!("{outer_name}: {error}")))?;
 
     // The inner map must be created with the same type, key size and value size the object's
-    // `unused_lpm_type` template declares, or the kernel refuses to store it.
+    // `lpm_trie_template` template declares, or the kernel refuses to store it.
     let mut trie =
         LpmTrie::<MapData, [u8; 16], u32>::create(LPM_MAX_ENTRIES, LPM_FLAGS).map_err(|error| {
             std::io::Error::other(format!("cannot create the trie for entry {index}: {error}"))
@@ -209,7 +209,7 @@ pub fn publish_lpm(
 
 /// How many prefixes one match set's trie may hold.
 ///
-/// The object's `unused_lpm_type` template declares `MAX_LPM_SIZE = 2_048_000`; a *smaller*
+/// The object's `lpm_trie_template` template declares `MAX_LPM_SIZE = 2_048_000`; a *smaller*
 /// bound here would silently drop prefixes, so this matches the template.
 const LPM_MAX_ENTRIES: u32 = 2_048_000;
 

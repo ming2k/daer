@@ -264,7 +264,7 @@ fn fill_tail_call_target(ebpf: &mut Ebpf) -> Result<(), String> {
         .map_err(|e| format!("cannot point entry_call_map[0] at {entry}: {e}"))
 }
 
-/// Gives every `lpm_array_map` slot the object's own `unused_lpm_type` trie.
+/// Gives every `lpm_array_map` slot the object's own `lpm_trie_template` trie.
 ///
 /// `route_match_lpm` does `bpf_map_lookup_elem(&lpm_array_map, &index)` and treats a `NULL` as
 /// `-EFAULT`, so an unfilled slot makes every `ipset(...)`/`source_ipset(...)` case fail before
@@ -272,7 +272,7 @@ fn fill_tail_call_target(ebpf: &mut Ebpf) -> Result<(), String> {
 ///
 /// # Why the template map, not a fresh trie
 ///
-/// `bpf_test.c`'s `setup` programs write their prefixes into **`unused_lpm_type`**, the object's
+/// `bpf_test.c`'s `setup` programs write their prefixes into **`lpm_trie_template`**, the object's
 /// `BPF_MAP_TYPE_LPM_TRIE` template. The reference harness stored that very map in
 /// `lpm_array_map[0]`, so the entries a `setup` program wrote were the entries
 /// `route_match_lpm` found. A freshly created trie is a *different* map: inserting it compiles
@@ -280,7 +280,7 @@ fn fill_tail_call_target(ebpf: &mut Ebpf) -> Result<(), String> {
 fn fill_lpm_slots(ebpf: &mut Ebpf) -> Result<(), String> {
     use aya::maps::{ArrayOfMaps, MapData};
 
-    let template = daer_ebpf::names::map::UNUSED_LPM_TYPE;
+    let template = daer_ebpf::names::map::LPM_TRIE_TEMPLATE;
     let name = daer_ebpf::names::map::LPM_ARRAY;
 
     // `outer` is taken out of the object so the template can be borrowed from it at the same

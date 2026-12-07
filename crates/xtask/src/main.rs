@@ -105,18 +105,10 @@ fn build_ebpf(build_tests: bool) {
     let _ = fs::remove_dir_all(&build_dir);
     fs::create_dir_all(&build_dir).expect("failed to create build directory");
 
-    // Copy the C source and header files into the build directory, preserving the
-    // `src/` and `tests/` subdirectories: `datapath.bpf.c` includes `src/<module>.h`, and
-    // `tests/bpf_test.c` includes `../datapath.bpf.c` (ADR-0028, ADR-0022).
+    // Copy the C source and header files into the build directory, preserving
+    // subdirectories (`src/`, `tests/`, `tests/cases/`, ...) while skipping `headers/`
+    // which is symlinked separately.
     copy_c_and_h(&datapath_src, &build_dir);
-    for sub in ["src", "tests"] {
-        let from = datapath_src.join(sub);
-        let to = build_dir.join(sub);
-        if from.is_dir() {
-            fs::create_dir_all(&to).expect("failed to create build subdirectory");
-            copy_c_and_h(&from, &to);
-        }
-    }
 
     // Symlink the vendored BTF/libbpf headers into the build tree.
     #[cfg(unix)]
@@ -199,17 +191,25 @@ fn compile(
     }
 }
 
-/// Copies every `.c` and `.h` from `from` into `to`.
+/// Recursively copies every `.c` and `.h` from `from` into `to`, skipping `headers/`.
 fn copy_c_and_h(from: &Path, to: &Path) {
     let Ok(entries) = fs::read_dir(from) else {
         return;
     };
     for entry in entries.flatten() {
         let path = entry.path();
-        if let Some(ext) = path.extension().and_then(|s| s.to_str())
+        let name = entry.file_name();
+        if path.is_dir() {
+            if name == "headers" {
+                continue;
+            }
+            let dest = to.join(&name);
+            fs::create_dir_all(&dest).expect("failed to create build subdirectory");
+            copy_c_and_h(&path, &dest);
+        } else if let Some(ext) = path.extension().and_then(|s| s.to_str())
             && matches!(ext, "c" | "h")
         {
-            let _ = fs::copy(&path, to.join(path.file_name().unwrap()));
+            let _ = fs::copy(&path, to.join(&name));
         }
     }
 }
@@ -235,17 +235,8 @@ fn build_test_object(
     // that shape: sources at the root, test sources in `tests/` beside them.
     let test_build = out_dir.join("test-build");
     let _ = fs::remove_dir_all(&test_build);
-    fs::create_dir_all(test_build.join("tests")).expect("failed to create test build directory");
+    fs::create_dir_all(&test_build).expect("failed to create test build directory");
     copy_c_and_h(datapath_src, &test_build);
-    copy_c_and_h(&tests_src, &test_build.join("tests"));
-    // `datapath.bpf.c` includes `src/<module>.h` (ADR-0028), so the test build needs the
-    // same subdirectory the production build gets.
-    let src_dir = datapath_src.join("src");
-    if src_dir.is_dir() {
-        let to = test_build.join("src");
-        fs::create_dir_all(&to).expect("failed to create src subdirectory");
-        copy_c_and_h(&src_dir, &to);
-    }
     #[cfg(unix)]
     {
         use std::os::unix::fs::symlink;

@@ -91,8 +91,8 @@ rust_const = "ROUTING_HANDOFF"
 generationality = "per-generation"
 
 [[maps]]
-name = "unused_lpm_type"
-rust_const = "UNUSED_LPM_TYPE"
+name = "lpm_trie_template"
+rust_const = "LPM_TRIE_TEMPLATE"
 generationality = "per-generation"
 
 [[maps]]
@@ -146,28 +146,8 @@ rust_const = "EVENT_RINGBUF"
 generationality = "shared"
 
 [[maps]]
-name = "parse_ctx_scratch_map"
-rust_const = "PARSE_CTX_SCRATCH"
-generationality = "shared"
-
-[[maps]]
-name = "pkt_scratch_map"
-rust_const = "PKT_SCRATCH"
-generationality = "shared"
-
-[[maps]]
-name = "route_ctx_scratch_map"
-rust_const = "ROUTE_CTX_SCRATCH"
-generationality = "shared"
-
-[[maps]]
-name = "wan_egress_route_scratch_map"
-rust_const = "WAN_EGRESS_ROUTE_SCRATCH"
-generationality = "shared"
-
-[[maps]]
-name = "conntrack_args_map"
-rust_const = "CONNTRACK_ARGS"
+name = "percpu_scratch_map"
+rust_const = "PERCPU_SCRATCH"
 generationality = "shared"
 
 # Every program, with the section it attaches through. The section is what `aya` parses
@@ -221,6 +201,26 @@ section = "classifier/wan_egress_l2"
 name = "tproxy_wan_egress_l3"
 rust_const = "WAN_EGRESS_L3"
 section = "classifier/wan_egress_l3"
+
+[[programs]]
+name = "tproxy_wan_lan_ingress_l2"
+rust_const = "WAN_LAN_INGRESS_L2"
+section = "classifier/wan_lan_ingress_l2"
+
+[[programs]]
+name = "tproxy_wan_lan_ingress_l3"
+rust_const = "WAN_LAN_INGRESS_L3"
+section = "classifier/wan_lan_ingress_l3"
+
+[[programs]]
+name = "tproxy_lan_wan_egress_l2"
+rust_const = "LAN_WAN_EGRESS_L2"
+section = "classifier/lan_wan_egress_l2"
+
+[[programs]]
+name = "tproxy_lan_wan_egress_l3"
+rust_const = "LAN_WAN_EGRESS_L3"
+section = "classifier/lan_wan_egress_l3"
 
 [[programs]]
 name = "tproxy_wan_cg_connect4"
@@ -489,6 +489,137 @@ offset = 0
 [[structs.lpm_key.fields]]
 name = "data"
 offset = 4
+
+# `struct port_range`: embedded inside `match_set` union and decoded by `MatchSet::port_range`.
+[structs.port_range]
+size = 4
+align = 2
+
+[[structs.port_range.fields]]
+name = "port_start"
+offset = 0
+
+[[structs.port_range.fields]]
+name = "port_end"
+offset = 2
+
+# `struct routing_epoch_ip`: key of `domain_routing_map`.
+[structs.routing_epoch_ip]
+size = 20
+align = 4
+
+[[structs.routing_epoch_ip.fields]]
+name = "slot"
+offset = 0
+
+[[structs.routing_epoch_ip.fields]]
+name = "addr"
+offset = 4
+
+# `struct domain_routing`: value of `domain_routing_map` (1024-bit match-set bitmap).
+[structs.domain_routing]
+size = 128
+align = 4
+
+[[structs.domain_routing.fields]]
+name = "bitmap"
+offset = 0
+
+# `struct pid_pname`: value of `cookie_pid_map`.
+[structs.pid_pname]
+size = 32
+align = 8
+
+[[structs.pid_pname.fields]]
+name = "last_seen_ns"
+offset = 0
+
+[[structs.pid_pname.fields]]
+name = "pid"
+offset = 8
+
+[[structs.pid_pname.fields]]
+name = "pname"
+offset = 12
+
+# `struct redirect_tuple`: key of `redirect_track`.
+[structs.redirect_tuple]
+size = 32
+align = 8
+
+[[structs.redirect_tuple.fields]]
+name = "sip"
+offset = 0
+
+[[structs.redirect_tuple.fields]]
+name = "dip"
+offset = 16
+
+# `struct redirect_entry`: value of `redirect_track`.
+[structs.redirect_entry]
+size = 32
+align = 8
+
+[[structs.redirect_entry.fields]]
+name = "ifindex"
+offset = 0
+
+[[structs.redirect_entry.fields]]
+name = "smac"
+offset = 4
+
+[[structs.redirect_entry.fields]]
+name = "dmac"
+offset = 10
+
+[[structs.redirect_entry.fields]]
+name = "from_wan"
+offset = 16
+
+[[structs.redirect_entry.fields]]
+name = "last_seen_ns"
+offset = 24
+
+# `struct conn_state`: value of `conn_state_map`.
+[structs.conn_state]
+size = 56
+align = 8
+
+[[structs.conn_state.fields]]
+name = "is_wan_ingress_direction"
+offset = 0
+
+[[structs.conn_state.fields]]
+name = "state"
+offset = 1
+
+[[structs.conn_state.fields]]
+name = "last_seen_ns"
+offset = 8
+
+[[structs.conn_state.fields]]
+name = "meta"
+offset = 16
+
+[[structs.conn_state.fields]]
+name = "mac"
+offset = 24
+
+[[structs.conn_state.fields]]
+name = "pname"
+offset = 32
+
+[[structs.conn_state.fields]]
+name = "pid"
+offset = 48
+
+[[structs.conn_state.fields]]
+name = "routing_epoch_slot"
+offset = 52
+
+[[structs.conn_state.fields]]
+name = "datapath_generation"
+offset = 54
 
 # `struct daer_event`: one `event_ringbuf` record, decoded by `daer-ebpf::telemetry`.
 #

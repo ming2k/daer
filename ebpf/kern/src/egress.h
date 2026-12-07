@@ -60,12 +60,11 @@ do_tproxy_wan_egress_tcp(struct __sk_buff *skb, __u32 link_h_len,
 	__u8 handoff_mac[6] = {};
 	__u8 routing_epoch_slot = ROUTING_EPOCH_SLOT_UNKNOWN;
 	__u16 datapath_generation = PARAM.datapath_generation;
-	__u32 scratch_key = 0;
-	struct wan_egress_route_scratch *scratch =
-		bpf_map_lookup_elem(&wan_egress_route_scratch_map, &scratch_key);
+	struct daer_percpu_scratch *percpu = get_percpu_scratch();
 
-	if (!scratch)
+	if (!percpu)
 		return DAER_TC_DROP;
+	struct wan_egress_route_scratch *scratch = &percpu->wan_egress_route;
 
 	if (unlikely(tcp_state_syn)) {
 		__builtin_memset(scratch, 0, sizeof(*scratch));
@@ -222,11 +221,10 @@ do_tproxy_wan_egress_udp(struct __sk_buff *skb, __u32 link_h_len,
 	bool cached_routing = false;
 	__u8 udp_state_status = UDP_CONN_STATE_STATUS_UNAVAILABLE;
 
-	__u32 scratch_key = 0;
-	struct wan_egress_route_scratch *scratch =
-		bpf_map_lookup_elem(&wan_egress_route_scratch_map, &scratch_key);
-	if (!scratch)
+	struct daer_percpu_scratch *percpu = get_percpu_scratch();
+	if (!percpu)
 		return DAER_TC_DROP;
+	struct wan_egress_route_scratch *scratch = &percpu->wan_egress_route;
 
 	__builtin_memset(scratch, 0, sizeof(*scratch));
 	scratch->flag[0] = L4ProtoType_UDP;
@@ -358,13 +356,13 @@ do_tproxy_wan_egress(struct __sk_buff *skb, __u32 link_h_len,
 	if (skb->ingress_ifindex != NOWHERE_IFINDEX)
 		return DAER_TC_CONTINUE;
 
-	__u32 scratch_key = 0;
 	struct parsed_packet *pkt = provided_pkt;
 
 	if (!pkt) {
-		pkt = bpf_map_lookup_elem(&pkt_scratch_map, &scratch_key);
-		if (!pkt)
+		struct daer_percpu_scratch *percpu = get_percpu_scratch();
+		if (!percpu)
 			return DAER_TC_DROP;
+		pkt = &percpu->pkt;
 
 		/* Zero-init for verifier. */
 		__builtin_memset(pkt, 0, sizeof(*pkt));
@@ -403,6 +401,37 @@ SEC("classifier/wan_egress_l3")
 int tproxy_wan_egress_l3(struct __sk_buff *skb)
 {
 	return do_tproxy_wan_egress(skb, 0, NULL);
+}
+
+/* Combined LAN+WAN egress for single-NIC / router-on-a-stick deployments:
+ * parse once in LAN egress, retain the parsed packet in per-CPU scratch,
+ * and hand it to WAN egress on DAER_TC_CONTINUE. */
+static __always_inline int
+do_tproxy_lan_wan_egress(struct __sk_buff *skb, __u32 link_h_len)
+{
+	struct daer_percpu_scratch *percpu = get_percpu_scratch();
+
+	if (!percpu)
+		return DAER_TC_DROP;
+	struct parsed_packet *pkt = &percpu->pkt;
+
+	int ret = do_tproxy_lan_egress(skb, link_h_len, pkt);
+
+	if (ret != DAER_TC_CONTINUE)
+		return ret;
+	return do_tproxy_wan_egress(skb, link_h_len, pkt);
+}
+
+SEC("classifier/lan_wan_egress_l2")
+int tproxy_lan_wan_egress_l2(struct __sk_buff *skb)
+{
+	return do_tproxy_lan_wan_egress(skb, 14);
+}
+
+SEC("classifier/lan_wan_egress_l3")
+int tproxy_lan_wan_egress_l3(struct __sk_buff *skb)
+{
+	return do_tproxy_lan_wan_egress(skb, 0);
 }
 
 SEC("classifier/daer0peer_ingress")

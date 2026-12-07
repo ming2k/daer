@@ -609,24 +609,6 @@ parse_transport(struct __sk_buff *skb, __u32 link_h_len,
 	return ret;
 }
 
-struct parsed_packet {
-	struct ethhdr ethh;
-	struct tuples tuples;
-	struct tcphdr tcph;
-	struct udphdr udph;
-	__u8 l4proto;
-	__u8 listener_l4proto;
-	__u8 handoff_required;
-	__u16 datapath_generation;
-};
-
-struct {
-	__uint(type, BPF_MAP_TYPE_PERCPU_ARRAY);
-	__type(key, __u32);
-	__type(value, struct parsed_packet);
-	__uint(max_entries, 1);
-} pkt_scratch_map SEC(".maps");
-
 static __always_inline void
 populate_parsed_packet(struct __sk_buff *skb, struct parse_transport_ctx *ctx,
 		       struct parsed_packet *out)
@@ -645,12 +627,11 @@ static __always_inline int
 parse_packet(struct __sk_buff *skb, __u32 link_h_len,
 	     struct parsed_packet *out)
 {
-	__u32 scratch_key = 0;
-	struct parse_transport_ctx *ctx =
-		bpf_map_lookup_elem(&parse_ctx_scratch_map, &scratch_key);
+	struct daer_percpu_scratch *percpu = get_percpu_scratch();
 
-	if (!ctx)
+	if (!percpu)
 		return -EFAULT;
+	struct parse_transport_ctx *ctx = &percpu->parse_ctx;
 
 	int ret = parse_transport(skb, link_h_len, ctx);
 

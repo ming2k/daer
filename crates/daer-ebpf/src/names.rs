@@ -43,36 +43,13 @@ pub use crate::generated::program;
 /// cannot be added to the object without saying whether a reload must write it per slot or
 /// must preserve it. `tests/object.rs` asserts the table covers every map.
 pub fn generationality(name: &str) -> Option<Generationality> {
-    use Generationality::{PerGeneration, Shared};
-    use map::*;
-    Some(match name {
-        // Routing policy: written per slot, switched atomically.
-        ACTIVE_ROUTING_EPOCH
-        | DOMAIN_ROUTING
-        | LPM_ARRAY
-        | OUTBOUND_CONNECTIVITY
-        | ROUTING
-        | ROUTING_HANDOFF
-        | ROUTING_META
-        | UNUSED_LPM_TYPE => PerGeneration,
-
-        // Flow and datapath state: survives a reload by design.
-        ALIVE_BLOCK_RATE
-        | BPF_STATS
-        | CONN_STATE
-        | CONNTRACK_ARGS
-        | COOKIE_PID
-        | DEVICE_IFINDEX
-        | EVENT_RINGBUF
-        | LISTEN_SOCKET
-        | PARSE_CTX_SCRATCH
-        | PKT_SCRATCH
-        | REDIRECT_TRACK
-        | ROUTE_CTX_SCRATCH
-        | WAN_EGRESS_ROUTE_SCRATCH => Shared,
-
-        _ => return None,
-    })
+    if map::PER_GENERATION.contains(&name) {
+        Some(Generationality::PerGeneration)
+    } else if map::SHARED.contains(&name) {
+        Some(Generationality::Shared)
+    } else {
+        None
+    }
 }
 
 /// Name of the `const volatile` parameter global rewritten at load time.

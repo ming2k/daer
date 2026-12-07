@@ -19,7 +19,7 @@ pub mod map {
     pub const REDIRECT_TRACK: &str = "redirect_track";
     pub const DEVICE_IFINDEX: &str = "daer_ifindex_map";
     pub const ROUTING_HANDOFF: &str = "routing_handoff_map";
-    pub const UNUSED_LPM_TYPE: &str = "unused_lpm_type";
+    pub const LPM_TRIE_TEMPLATE: &str = "lpm_trie_template";
     pub const LPM_ARRAY: &str = "lpm_array_map";
     pub const ROUTING: &str = "routing_map";
     pub const ROUTING_META: &str = "routing_meta_map";
@@ -30,20 +30,16 @@ pub mod map {
     pub const BPF_STATS: &str = "bpf_stats_map";
     pub const ALIVE_BLOCK_RATE: &str = "alive_block_rate_map";
     pub const EVENT_RINGBUF: &str = "event_ringbuf";
-    pub const PARSE_CTX_SCRATCH: &str = "parse_ctx_scratch_map";
-    pub const PKT_SCRATCH: &str = "pkt_scratch_map";
-    pub const ROUTE_CTX_SCRATCH: &str = "route_ctx_scratch_map";
-    pub const WAN_EGRESS_ROUTE_SCRATCH: &str = "wan_egress_route_scratch_map";
-    pub const CONNTRACK_ARGS: &str = "conntrack_args_map";
+    pub const PERCPU_SCRATCH: &str = "percpu_scratch_map";
 
     /// Every map the object must contain.
-    pub const ALL: [&str; 21] = [
+    pub const ALL: [&str; 17] = [
         OUTBOUND_CONNECTIVITY,
         LISTEN_SOCKET,
         REDIRECT_TRACK,
         DEVICE_IFINDEX,
         ROUTING_HANDOFF,
-        UNUSED_LPM_TYPE,
+        LPM_TRIE_TEMPLATE,
         LPM_ARRAY,
         ROUTING,
         ROUTING_META,
@@ -54,11 +50,7 @@ pub mod map {
         BPF_STATS,
         ALIVE_BLOCK_RATE,
         EVENT_RINGBUF,
-        PARSE_CTX_SCRATCH,
-        PKT_SCRATCH,
-        ROUTE_CTX_SCRATCH,
-        WAN_EGRESS_ROUTE_SCRATCH,
-        CONNTRACK_ARGS,
+        PERCPU_SCRATCH,
     ];
 
     /// Every per-generation map: routing policy a reload writes into the
@@ -66,7 +58,7 @@ pub mod map {
     pub const PER_GENERATION: [&str; 8] = [
         OUTBOUND_CONNECTIVITY,
         ROUTING_HANDOFF,
-        UNUSED_LPM_TYPE,
+        LPM_TRIE_TEMPLATE,
         LPM_ARRAY,
         ROUTING,
         ROUTING_META,
@@ -75,7 +67,7 @@ pub mod map {
     ];
 
     /// Every shared map: flow state that deliberately survives a reload.
-    pub const SHARED: [&str; 13] = [
+    pub const SHARED: [&str; 9] = [
         LISTEN_SOCKET,
         REDIRECT_TRACK,
         DEVICE_IFINDEX,
@@ -84,11 +76,7 @@ pub mod map {
         BPF_STATS,
         ALIVE_BLOCK_RATE,
         EVENT_RINGBUF,
-        PARSE_CTX_SCRATCH,
-        PKT_SCRATCH,
-        ROUTE_CTX_SCRATCH,
-        WAN_EGRESS_ROUTE_SCRATCH,
-        CONNTRACK_ARGS,
+        PERCPU_SCRATCH,
     ];
 }
 
@@ -104,6 +92,10 @@ pub mod program {
     pub const WAN_INGRESS_L3: &str = "tproxy_wan_ingress_l3";
     pub const WAN_EGRESS_L2: &str = "tproxy_wan_egress_l2";
     pub const WAN_EGRESS_L3: &str = "tproxy_wan_egress_l3";
+    pub const WAN_LAN_INGRESS_L2: &str = "tproxy_wan_lan_ingress_l2";
+    pub const WAN_LAN_INGRESS_L3: &str = "tproxy_wan_lan_ingress_l3";
+    pub const LAN_WAN_EGRESS_L2: &str = "tproxy_lan_wan_egress_l2";
+    pub const LAN_WAN_EGRESS_L3: &str = "tproxy_lan_wan_egress_l3";
     pub const WAN_CG_CONNECT4: &str = "tproxy_wan_cg_connect4";
     pub const WAN_CG_CONNECT6: &str = "tproxy_wan_cg_connect6";
     pub const WAN_CG_SENDMSG4: &str = "tproxy_wan_cg_sendmsg4";
@@ -112,7 +104,7 @@ pub mod program {
     pub const WAN_CG_SOCK_RELEASE: &str = "tproxy_wan_cg_sock_release";
 
     /// Every program the object must contain.
-    pub const ALL: [&str; 16] = [
+    pub const ALL: [&str; 20] = [
         DEVICE_INGRESS,
         PEER_INGRESS,
         LAN_INGRESS_L2,
@@ -123,6 +115,10 @@ pub mod program {
         WAN_INGRESS_L3,
         WAN_EGRESS_L2,
         WAN_EGRESS_L3,
+        WAN_LAN_INGRESS_L2,
+        WAN_LAN_INGRESS_L3,
+        LAN_WAN_EGRESS_L2,
+        LAN_WAN_EGRESS_L3,
         WAN_CG_CONNECT4,
         WAN_CG_CONNECT6,
         WAN_CG_SENDMSG4,
@@ -132,7 +128,7 @@ pub mod program {
     ];
 
     /// The section each program attaches through.
-    pub const SECTIONS: [(&str, &str); 16] = [
+    pub const SECTIONS: [(&str, &str); 20] = [
         (DEVICE_INGRESS, "classifier/daer0_ingress"),
         (PEER_INGRESS, "classifier/daer0peer_ingress"),
         (LAN_INGRESS_L2, "classifier/lan_ingress_l2"),
@@ -143,6 +139,10 @@ pub mod program {
         (WAN_INGRESS_L3, "classifier/wan_ingress_l3"),
         (WAN_EGRESS_L2, "classifier/wan_egress_l2"),
         (WAN_EGRESS_L3, "classifier/wan_egress_l3"),
+        (WAN_LAN_INGRESS_L2, "classifier/wan_lan_ingress_l2"),
+        (WAN_LAN_INGRESS_L3, "classifier/wan_lan_ingress_l3"),
+        (LAN_WAN_EGRESS_L2, "classifier/lan_wan_egress_l2"),
+        (LAN_WAN_EGRESS_L3, "classifier/lan_wan_egress_l3"),
         (WAN_CG_CONNECT4, "cgroup/connect4"),
         (WAN_CG_CONNECT6, "cgroup/connect6"),
         (WAN_CG_SENDMSG4, "cgroup/sendmsg4"),
@@ -273,6 +273,26 @@ pub mod daer_event {
 /// Each is emitted as a `const` assertion, so a field whose offset drifts fails to
 /// compile here rather than misreading a map value in production.
 pub mod layout {
+    /// `struct conn_state`.
+    pub mod conn_state {
+        /// The declared size, in bytes.
+        pub const SIZE: usize = 56;
+        /// The declared alignment, in bytes.
+        pub const ALIGN: usize = 8;
+
+        /// `(field name, byte offset)` for every field.
+        pub const FIELDS: [(&str, usize); 9] = [
+            ("is_wan_ingress_direction", 0),
+            ("state", 1),
+            ("last_seen_ns", 8),
+            ("meta", 16),
+            ("mac", 24),
+            ("pname", 32),
+            ("pid", 48),
+            ("routing_epoch_slot", 52),
+            ("datapath_generation", 54),
+        ];
+    }
     /// `struct daer_event`.
     pub mod daer_event {
         /// The declared size, in bytes.
@@ -294,6 +314,16 @@ pub mod layout {
             ("sport", 68),
             ("dport", 70),
         ];
+    }
+    /// `struct domain_routing`.
+    pub mod domain_routing {
+        /// The declared size, in bytes.
+        pub const SIZE: usize = 128;
+        /// The declared alignment, in bytes.
+        pub const ALIGN: usize = 4;
+
+        /// `(field name, byte offset)` for every field.
+        pub const FIELDS: [(&str, usize); 1] = [("bitmap", 0)];
     }
     /// `struct lpm_key`.
     pub mod lpm_key {
@@ -320,6 +350,62 @@ pub mod layout {
             ("must", 19),
             ("mark", 20),
         ];
+    }
+    /// `struct pid_pname`.
+    pub mod pid_pname {
+        /// The declared size, in bytes.
+        pub const SIZE: usize = 32;
+        /// The declared alignment, in bytes.
+        pub const ALIGN: usize = 8;
+
+        /// `(field name, byte offset)` for every field.
+        pub const FIELDS: [(&str, usize); 3] = [("last_seen_ns", 0), ("pid", 8), ("pname", 12)];
+    }
+    /// `struct port_range`.
+    pub mod port_range {
+        /// The declared size, in bytes.
+        pub const SIZE: usize = 4;
+        /// The declared alignment, in bytes.
+        pub const ALIGN: usize = 2;
+
+        /// `(field name, byte offset)` for every field.
+        pub const FIELDS: [(&str, usize); 2] = [("port_start", 0), ("port_end", 2)];
+    }
+    /// `struct redirect_entry`.
+    pub mod redirect_entry {
+        /// The declared size, in bytes.
+        pub const SIZE: usize = 32;
+        /// The declared alignment, in bytes.
+        pub const ALIGN: usize = 8;
+
+        /// `(field name, byte offset)` for every field.
+        pub const FIELDS: [(&str, usize); 5] = [
+            ("ifindex", 0),
+            ("smac", 4),
+            ("dmac", 10),
+            ("from_wan", 16),
+            ("last_seen_ns", 24),
+        ];
+    }
+    /// `struct redirect_tuple`.
+    pub mod redirect_tuple {
+        /// The declared size, in bytes.
+        pub const SIZE: usize = 32;
+        /// The declared alignment, in bytes.
+        pub const ALIGN: usize = 8;
+
+        /// `(field name, byte offset)` for every field.
+        pub const FIELDS: [(&str, usize); 2] = [("sip", 0), ("dip", 16)];
+    }
+    /// `struct routing_epoch_ip`.
+    pub mod routing_epoch_ip {
+        /// The declared size, in bytes.
+        pub const SIZE: usize = 20;
+        /// The declared alignment, in bytes.
+        pub const ALIGN: usize = 4;
+
+        /// `(field name, byte offset)` for every field.
+        pub const FIELDS: [(&str, usize); 2] = [("slot", 0), ("addr", 4)];
     }
     /// `struct routing_handoff_entry`.
     pub mod routing_handoff_entry {
@@ -376,6 +462,65 @@ mod tests {
     /// The declared struct sizes are self-consistent.
     #[test]
     fn declared_layouts_are_internally_consistent() {
+        assert!(
+            layout::conn_state::FIELDS
+                .iter()
+                .any(|(n, o)| *n == "is_wan_ingress_direction" && *o == 0),
+            "struct conn_state must declare is_wan_ingress_direction at offset 0"
+        );
+        assert!(
+            layout::conn_state::FIELDS
+                .iter()
+                .any(|(n, o)| *n == "state" && *o == 1),
+            "struct conn_state must declare state at offset 1"
+        );
+        assert!(
+            layout::conn_state::FIELDS
+                .iter()
+                .any(|(n, o)| *n == "last_seen_ns" && *o == 8),
+            "struct conn_state must declare last_seen_ns at offset 8"
+        );
+        assert!(
+            layout::conn_state::FIELDS
+                .iter()
+                .any(|(n, o)| *n == "meta" && *o == 16),
+            "struct conn_state must declare meta at offset 16"
+        );
+        assert!(
+            layout::conn_state::FIELDS
+                .iter()
+                .any(|(n, o)| *n == "mac" && *o == 24),
+            "struct conn_state must declare mac at offset 24"
+        );
+        assert!(
+            layout::conn_state::FIELDS
+                .iter()
+                .any(|(n, o)| *n == "pname" && *o == 32),
+            "struct conn_state must declare pname at offset 32"
+        );
+        assert!(
+            layout::conn_state::FIELDS
+                .iter()
+                .any(|(n, o)| *n == "pid" && *o == 48),
+            "struct conn_state must declare pid at offset 48"
+        );
+        assert!(
+            layout::conn_state::FIELDS
+                .iter()
+                .any(|(n, o)| *n == "routing_epoch_slot" && *o == 52),
+            "struct conn_state must declare routing_epoch_slot at offset 52"
+        );
+        assert!(
+            layout::conn_state::FIELDS
+                .iter()
+                .any(|(n, o)| *n == "datapath_generation" && *o == 54),
+            "struct conn_state must declare datapath_generation at offset 54"
+        );
+        assert_eq!(
+            layout::conn_state::SIZE % layout::conn_state::ALIGN,
+            0,
+            "struct conn_state: size must be a multiple of its alignment"
+        );
         assert!(
             layout::daer_event::FIELDS
                 .iter()
@@ -448,6 +593,17 @@ mod tests {
             "struct daer_event: size must be a multiple of its alignment"
         );
         assert!(
+            layout::domain_routing::FIELDS
+                .iter()
+                .any(|(n, o)| *n == "bitmap" && *o == 0),
+            "struct domain_routing must declare bitmap at offset 0"
+        );
+        assert_eq!(
+            layout::domain_routing::SIZE % layout::domain_routing::ALIGN,
+            0,
+            "struct domain_routing: size must be a multiple of its alignment"
+        );
+        assert!(
             layout::lpm_key::FIELDS
                 .iter()
                 .any(|(n, o)| *n == "prefixlen" && *o == 0),
@@ -498,6 +654,115 @@ mod tests {
             layout::match_set::SIZE % layout::match_set::ALIGN,
             0,
             "struct match_set: size must be a multiple of its alignment"
+        );
+        assert!(
+            layout::pid_pname::FIELDS
+                .iter()
+                .any(|(n, o)| *n == "last_seen_ns" && *o == 0),
+            "struct pid_pname must declare last_seen_ns at offset 0"
+        );
+        assert!(
+            layout::pid_pname::FIELDS
+                .iter()
+                .any(|(n, o)| *n == "pid" && *o == 8),
+            "struct pid_pname must declare pid at offset 8"
+        );
+        assert!(
+            layout::pid_pname::FIELDS
+                .iter()
+                .any(|(n, o)| *n == "pname" && *o == 12),
+            "struct pid_pname must declare pname at offset 12"
+        );
+        assert_eq!(
+            layout::pid_pname::SIZE % layout::pid_pname::ALIGN,
+            0,
+            "struct pid_pname: size must be a multiple of its alignment"
+        );
+        assert!(
+            layout::port_range::FIELDS
+                .iter()
+                .any(|(n, o)| *n == "port_start" && *o == 0),
+            "struct port_range must declare port_start at offset 0"
+        );
+        assert!(
+            layout::port_range::FIELDS
+                .iter()
+                .any(|(n, o)| *n == "port_end" && *o == 2),
+            "struct port_range must declare port_end at offset 2"
+        );
+        assert_eq!(
+            layout::port_range::SIZE % layout::port_range::ALIGN,
+            0,
+            "struct port_range: size must be a multiple of its alignment"
+        );
+        assert!(
+            layout::redirect_entry::FIELDS
+                .iter()
+                .any(|(n, o)| *n == "ifindex" && *o == 0),
+            "struct redirect_entry must declare ifindex at offset 0"
+        );
+        assert!(
+            layout::redirect_entry::FIELDS
+                .iter()
+                .any(|(n, o)| *n == "smac" && *o == 4),
+            "struct redirect_entry must declare smac at offset 4"
+        );
+        assert!(
+            layout::redirect_entry::FIELDS
+                .iter()
+                .any(|(n, o)| *n == "dmac" && *o == 10),
+            "struct redirect_entry must declare dmac at offset 10"
+        );
+        assert!(
+            layout::redirect_entry::FIELDS
+                .iter()
+                .any(|(n, o)| *n == "from_wan" && *o == 16),
+            "struct redirect_entry must declare from_wan at offset 16"
+        );
+        assert!(
+            layout::redirect_entry::FIELDS
+                .iter()
+                .any(|(n, o)| *n == "last_seen_ns" && *o == 24),
+            "struct redirect_entry must declare last_seen_ns at offset 24"
+        );
+        assert_eq!(
+            layout::redirect_entry::SIZE % layout::redirect_entry::ALIGN,
+            0,
+            "struct redirect_entry: size must be a multiple of its alignment"
+        );
+        assert!(
+            layout::redirect_tuple::FIELDS
+                .iter()
+                .any(|(n, o)| *n == "sip" && *o == 0),
+            "struct redirect_tuple must declare sip at offset 0"
+        );
+        assert!(
+            layout::redirect_tuple::FIELDS
+                .iter()
+                .any(|(n, o)| *n == "dip" && *o == 16),
+            "struct redirect_tuple must declare dip at offset 16"
+        );
+        assert_eq!(
+            layout::redirect_tuple::SIZE % layout::redirect_tuple::ALIGN,
+            0,
+            "struct redirect_tuple: size must be a multiple of its alignment"
+        );
+        assert!(
+            layout::routing_epoch_ip::FIELDS
+                .iter()
+                .any(|(n, o)| *n == "slot" && *o == 0),
+            "struct routing_epoch_ip must declare slot at offset 0"
+        );
+        assert!(
+            layout::routing_epoch_ip::FIELDS
+                .iter()
+                .any(|(n, o)| *n == "addr" && *o == 4),
+            "struct routing_epoch_ip must declare addr at offset 4"
+        );
+        assert_eq!(
+            layout::routing_epoch_ip::SIZE % layout::routing_epoch_ip::ALIGN,
+            0,
+            "struct routing_epoch_ip: size must be a multiple of its alignment"
         );
         assert!(
             layout::routing_handoff_entry::FIELDS

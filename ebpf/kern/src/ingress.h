@@ -10,12 +10,11 @@ static __noinline int
 do_tproxy_lan_egress(struct __sk_buff *skb, __u32 link_h_len,
 		     struct parsed_packet *out)
 {
-	__u32 scratch_key = 0;
-	struct parse_transport_ctx *ctx =
-		bpf_map_lookup_elem(&parse_ctx_scratch_map, &scratch_key);
+	struct daer_percpu_scratch *percpu = get_percpu_scratch();
 
-	if (!ctx)
+	if (!percpu)
 		return DAER_TC_DROP;
+	struct parse_transport_ctx *ctx = &percpu->parse_ctx;
 
 	int ret = parse_transport(skb, link_h_len, ctx);
 
@@ -372,12 +371,11 @@ block:
 static __noinline int do_tproxy_lan_ingress(struct __sk_buff *skb, __u32 link_h_len)
 {
 	// Per-CPU scratch to stay under 512-byte stack limit.
-	__u32 scratch_key = 0;
-	struct parsed_packet *pkt =
-		bpf_map_lookup_elem(&pkt_scratch_map, &scratch_key);
+	struct daer_percpu_scratch *percpu = get_percpu_scratch();
 
-	if (!pkt)
+	if (!percpu)
 		return DAER_TC_DROP;
+	struct parsed_packet *pkt = &percpu->pkt;
 
 	/* Ensure scratch bytes are initialized even if verifier can't precisely
 	 * track writes done through callee pointer arguments. */
@@ -502,12 +500,11 @@ tproxy_wan_ingress_role(struct __sk_buff *skb, __u32 link_h_len,
 /* Middle layer for the WAN-ingress role; see do_tproxy_lan_ingress. */
 static __noinline int do_tproxy_wan_ingress(struct __sk_buff *skb, __u32 link_h_len)
 {
-	__u32 scratch_key = 0;
-	struct parsed_packet *pkt =
-		bpf_map_lookup_elem(&pkt_scratch_map, &scratch_key);
+	struct daer_percpu_scratch *percpu = get_percpu_scratch();
 
-	if (!pkt)
+	if (!percpu)
 		return DAER_TC_DROP;
+	struct parsed_packet *pkt = &percpu->pkt;
 
 	__builtin_memset(pkt, 0, sizeof(*pkt));
 	int ret = parse_packet(skb, link_h_len, pkt);
@@ -534,5 +531,45 @@ SEC("classifier/wan_ingress_l3")
 int tproxy_wan_ingress_l3(struct __sk_buff *skb)
 {
 	return do_tproxy_wan_ingress(skb, 0);
+}
+
+/* Combined WAN+LAN ingress for single-NIC / router-on-a-stick deployments:
+ * parse once, run WAN ingress first, and continue to LAN ingress only on
+ * DAER_TC_CONTINUE. */
+static __noinline int
+do_tproxy_wan_lan_ingress(struct __sk_buff *skb, __u32 link_h_len)
+{
+	struct daer_percpu_scratch *percpu = get_percpu_scratch();
+
+	if (!percpu)
+		return DAER_TC_DROP;
+	struct parsed_packet *pkt = &percpu->pkt;
+
+	__builtin_memset(pkt, 0, sizeof(*pkt));
+	int ret = parse_packet(skb, link_h_len, pkt);
+
+	if (ret) {
+		if (ret < 0)
+			return DAER_TC_DROP;
+		report_parse_passthrough(ret);
+		return DAER_TC_PASS;
+	}
+
+	ret = tproxy_wan_ingress_role(skb, link_h_len, pkt);
+	if (ret != DAER_TC_CONTINUE)
+		return ret;
+	return tproxy_lan_ingress_role(skb, link_h_len, pkt);
+}
+
+SEC("classifier/wan_lan_ingress_l2")
+int tproxy_wan_lan_ingress_l2(struct __sk_buff *skb)
+{
+	return do_tproxy_wan_lan_ingress(skb, 14);
+}
+
+SEC("classifier/wan_lan_ingress_l3")
+int tproxy_wan_lan_ingress_l3(struct __sk_buff *skb)
+{
+	return do_tproxy_wan_lan_ingress(skb, 0);
 }
 

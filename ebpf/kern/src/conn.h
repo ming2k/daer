@@ -169,15 +169,14 @@ mark_udp_seen_with_status(struct tuples_key *key, bool is_wan_ingress_direction,
 				     routing_epoch_slot))
 		return __mark_udp_seen(key, is_wan_ingress_direction, NULL, status);
 
-	__u32 zero = 0;
-	struct conntrack_args *args =
-		bpf_map_lookup_elem(&conntrack_args_map, &zero);
+	struct daer_percpu_scratch *percpu = get_percpu_scratch();
 
-	if (unlikely(!args)) {
+	if (unlikely(!percpu)) {
 		if (status)
 			*status = UDP_CONN_STATE_STATUS_UNAVAILABLE;
 		return NULL;
 	}
+	struct conntrack_args *args = &percpu->conntrack_args;
 	conntrack_args_set(args, outbound, mark, must, mac, dscp, pname, pid,
 			   routing_epoch_slot);
 	return __mark_udp_seen(key, is_wan_ingress_direction, args, status);
@@ -434,12 +433,11 @@ mark_tcp_seen(struct tuples_key *key, const struct tcphdr *tcph,
 				       NULL);
 	}
 
-	__u32 zero = 0;
-	struct conntrack_args *args =
-		bpf_map_lookup_elem(&conntrack_args_map, &zero);
+	struct daer_percpu_scratch *percpu = get_percpu_scratch();
 
-	if (unlikely(!args))
+	if (unlikely(!percpu))
 		return NULL;
+	struct conntrack_args *args = &percpu->conntrack_args;
 	conntrack_args_set(args, outbound, mark, must, mac, dscp, pname, pid,
 			   routing_epoch_slot);
 

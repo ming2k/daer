@@ -79,17 +79,5 @@ static const __u32 one_key = 1;
 static const __u32 two_key = 2;
 static const __u32 three_key = 3;
 
-// Outbound Connectivity Map:
-
-// Key format: outbound_id * 6 + domain * 2 + ipversion
-// domain: 0=TCP, 1=DNS UDP, 2=data UDP; ipversion: 0=IPv4, 1=IPv6
-
-struct {
-	__uint(type, BPF_MAP_TYPE_ARRAY);
-	__type(key, __u32);
-	__type(value, __u32); // true, false
-	__uint(max_entries, 1536); // 256 outbounds * 3 domains * 2 ipversions
-} outbound_connectivity_map SEC(".maps");
-
 
 
