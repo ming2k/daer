@@ -241,9 +241,13 @@ fn fill_tail_call_target(ebpf: &mut Ebpf) -> Result<(), String> {
     let classifier: &mut SchedClassifier = target
         .try_into()
         .map_err(|e: aya::programs::ProgramError| format!("{entry} is not a tc classifier: {e}"))?;
-    classifier
-        .load()
-        .map_err(|e| format!("{entry} was rejected by the verifier: {e}"))?;
+    // `prepare` loads every program before this runs, so the entry is normally already loaded;
+    // the eager load stays for the case where this is called on its own.
+    if classifier.fd().is_err() {
+        classifier
+            .load()
+            .map_err(|e| format!("{entry} was rejected by the verifier: {e}"))?;
+    }
     let fd = classifier
         .fd()
         .map_err(|e| format!("{entry} has no program fd after loading: {e}"))?
