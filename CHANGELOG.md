@@ -28,6 +28,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `check` are chained, and `test_architecture`'s source gate fails when `run_case` stops
   threading it — the check needs no capability, so the defect cannot hide until a privileged
   run.
+- **The test object gets the short UDP expiry it was written against.**
+  `wan_egress_udp_expired_state_recreates_handoff` seeds a state expired "by exactly one
+  nanosecond" from `bpf_ktime_get_ns()`. With the production 300-second backstop that
+  subtraction underflows on a host whose uptime is below it, `udp_conn_state_expired()` treats
+  the entry as live, and the case silently exercises the existing-state path — it passed on
+  machines with long uptime and failed in CI. `bpf_test.c` documents the requirement and
+  `cargo xtask ebpf --tests` now passes `-DUDP_CONN_STATE_TIMEOUT_NS=1000000000`; the
+  production object keeps the documented backstop.
 - **The C self-checks read the tproxy mark the way the datapath writes it.** `set_tproxy_cb`
   packs the listener kind into the high nibble of `cb[0]` and
   `tproxy_daer0peer_ingress` compares `(cb0 & 0x0fffffff)`, but the `check_*` helpers compared

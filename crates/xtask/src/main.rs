@@ -133,6 +133,9 @@ fn build_ebpf(build_tests: bool) {
         &build_dir,
         &build_dir.join("datapath.bpf.c"),
         &out_file,
+        // The production object keeps the 300-second backstop: it is the idle expiry real
+        // deployments get, and nothing in production seeds a state to test the transition.
+        &[],
     );
 
     println!("built {}", out_file.display());
@@ -150,6 +153,10 @@ fn build_ebpf(build_tests: bool) {
 
 /// One clang invocation, shared by the production object and the test object so the two
 /// cannot drift in flags (ADR-0022).
+///
+/// `extra_defines` is how the test object gets the one flag that must *not* reach production:
+/// `UDP_CONN_STATE_TIMEOUT_NS`, which has to be short enough that a case can seed a state that
+/// is already expired.
 fn compile(
     clang: &str,
     bpf_arch: &str,
@@ -157,6 +164,7 @@ fn compile(
     build_dir: &Path,
     source: &Path,
     out_file: &Path,
+    extra_defines: &[String],
 ) {
     let mut cmd = Command::new(clang);
     cmd.args([
@@ -169,6 +177,9 @@ fn compile(
         "bpf",
         &format!("-D__TARGET_ARCH_{bpf_arch}"),
         &format!("-DMAX_MATCH_SET_LEN={max_match_set_len}"),
+    ]);
+    cmd.args(extra_defines);
+    cmd.args([
         "-I",
         build_dir.to_str().unwrap(),
         "-c",
@@ -246,6 +257,13 @@ fn build_test_object(
     }
 
     let out_file = out_dir.join("datapath_test.bpf.o");
+    // `wan_egress_udp_expired_state_recreates_handoff` seeds a state that is expired "by exactly
+    // one nanosecond" from `bpf_ktime_get_ns()`. With the production 300-second backstop that
+    // subtraction underflows on a host whose uptime is below it, `udp_conn_state_expired()` treats
+    // the entry as live, and the case silently exercises the existing-state path instead — it
+    // passed on machines with long uptime and failed in CI. `bpf_test.c` documents this exact
+    // requirement; nothing was passing the define.
+    let test_defines = ["-DUDP_CONN_STATE_TIMEOUT_NS=1000000000".to_owned()];
     compile(
         clang,
         bpf_arch,
@@ -253,6 +271,7 @@ fn build_test_object(
         &test_build,
         &test_build.join("tests").join("bpf_test.c"),
         &out_file,
+        &test_defines,
     );
     println!("built {}", out_file.display());
 }
