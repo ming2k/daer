@@ -678,48 +678,36 @@ pub fn attach(
     let cgroup_path = loader::cgroup_v2_path().map_err(DatapathError::Object)?;
     loader::attach_cgroup_hooks(&mut ebpf, &cgroup_path).map_err(DatapathError::Object)?;
 
-    // Resolved before anything is attached: a device with no parser must stop the run
-    // rather than leave half the interfaces hooked and the rest silently direct.
-    let lan_kinds = kinds(lan)?;
-    let wan_kinds = kinds(wan)?;
-
-    for (interface, kind) in &lan_kinds {
-        // LAN ingress: traffic *from* the local network being proxied. LAN egress: the
-        // reply direction of a proxied flow, and the box's own traffic on a LAN-facing
-        // device.
-        attach_tc(
-            &mut ebpf,
-            kind.pick(program::LAN_INGRESS_L2, program::LAN_INGRESS_L3),
-            interface,
-            TcAttachType::Ingress,
-        )
-        .map_err(DatapathError::Object)?;
-        attach_tc(
-            &mut ebpf,
-            kind.pick(program::LAN_EGRESS_L2, program::LAN_EGRESS_L3),
-            interface,
-            TcAttachType::Egress,
-        )
-        .map_err(DatapathError::Object)?;
+    // Partition interfaces into disjoint LAN-only, WAN-only, and shared (router-on-a-stick)
+    // roles before attaching. Attaching separate LAN and WAN TCX programs on the same
+    // interface would both double-parse every packet and let LAN's `DAER_TC_PASS` short-circuit
+    // WAN ingress; the combined hooks parse once and dispatch cleanly.
+    let roles = partition_interface_roles(lan, wan);
+    let mut resolved = Vec::with_capacity(roles.len());
+    for (interface, role) in roles {
+        let kind = LinkKind::of(&interface)?;
+        resolved.push((interface, kind, role));
     }
 
-    for (interface, kind) in &wan_kinds {
-        // WAN ingress and egress: the box's own traffic and the return path of a proxied
-        // flow. These two hooks are what make `daer` a gateway for the host itself.
-        attach_tc(
-            &mut ebpf,
-            kind.pick(program::WAN_INGRESS_L2, program::WAN_INGRESS_L3),
-            interface,
-            TcAttachType::Ingress,
-        )
-        .map_err(DatapathError::Object)?;
-        attach_tc(
-            &mut ebpf,
-            kind.pick(program::WAN_EGRESS_L2, program::WAN_EGRESS_L3),
-            interface,
-            TcAttachType::Egress,
-        )
-        .map_err(DatapathError::Object)?;
+    for (interface, kind, role) in &resolved {
+        let (ingress_prog, egress_prog) = match role {
+            InterfaceRole::Lan => (
+                kind.pick(program::LAN_INGRESS_L2, program::LAN_INGRESS_L3),
+                kind.pick(program::LAN_EGRESS_L2, program::LAN_EGRESS_L3),
+            ),
+            InterfaceRole::Wan => (
+                kind.pick(program::WAN_INGRESS_L2, program::WAN_INGRESS_L3),
+                kind.pick(program::WAN_EGRESS_L2, program::WAN_EGRESS_L3),
+            ),
+            InterfaceRole::Shared => (
+                kind.pick(program::WAN_LAN_INGRESS_L2, program::WAN_LAN_INGRESS_L3),
+                kind.pick(program::LAN_WAN_EGRESS_L2, program::LAN_WAN_EGRESS_L3),
+            ),
+        };
+        attach_tc(&mut ebpf, ingress_prog, interface, TcAttachType::Ingress)
+            .map_err(DatapathError::Object)?;
+        attach_tc(&mut ebpf, egress_prog, interface, TcAttachType::Egress)
+            .map_err(DatapathError::Object)?;
     }
 
     // The local device pair is split across two namespaces. `daer0` is the return path for
@@ -875,14 +863,6 @@ impl Attached {
             .map_err(|error| format!("cannot access the datapath object: {error}"))?
             .map_err(|error| format!("cannot take the datapath telemetry maps: {error}"))
     }
-}
-
-/// Resolves `(interface, link kind)` pairs, failing on the first unknown device.
-fn kinds(interfaces: &[String]) -> Result<Vec<(&str, LinkKind)>, DatapathError> {
-    interfaces
-        .iter()
-        .map(|interface| Ok((interface.as_str(), LinkKind::of(interface)?)))
-        .collect()
 }
 
 /// The per-interface sysctls the datapath needs, restored on drop.
@@ -1173,6 +1153,40 @@ pub fn republish_policy(
     Ok(())
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum InterfaceRole {
+    Lan,
+    Wan,
+    Shared,
+}
+
+/// Partitions configured LAN and WAN interfaces into disjoint per-device attach roles.
+///
+/// An interface listed in both `lan` and `wan` receives `InterfaceRole::Shared` so it gets
+/// the combined single-parse TCX hooks instead of conflicting separate LAN/WAN programs.
+fn partition_interface_roles(lan: &[String], wan: &[String]) -> Vec<(String, InterfaceRole)> {
+    let mut roles: Vec<(String, InterfaceRole)> = Vec::with_capacity(lan.len() + wan.len());
+    for iface in lan {
+        if let Some((_, role)) = roles.iter_mut().find(|(name, _)| name == iface) {
+            if *role == InterfaceRole::Wan {
+                *role = InterfaceRole::Shared;
+            }
+        } else {
+            roles.push((iface.clone(), InterfaceRole::Lan));
+        }
+    }
+    for iface in wan {
+        if let Some((_, role)) = roles.iter_mut().find(|(name, _)| name == iface) {
+            if *role == InterfaceRole::Lan {
+                *role = InterfaceRole::Shared;
+            }
+        } else {
+            roles.push((iface.clone(), InterfaceRole::Wan));
+        }
+    }
+    roles
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1280,5 +1294,34 @@ mod tests {
         // *different*, possibly existing device.
         let error = arphrd_type(&"x".repeat(libc::IFNAMSIZ)).expect_err("must fail");
         assert!(matches!(error, DatapathError::Device(_)), "{error}");
+    }
+
+    #[test]
+    fn shared_wan_lan_interfaces_receive_combined_role_while_disjoint_stay_separate() {
+        let lan = vec!["br0".to_owned(), "eth0".to_owned()];
+        let wan = vec!["eth0".to_owned(), "eth1".to_owned()];
+        let roles = partition_interface_roles(&lan, &wan);
+        assert_eq!(
+            roles,
+            vec![
+                ("br0".to_owned(), InterfaceRole::Lan),
+                ("eth0".to_owned(), InterfaceRole::Shared),
+                ("eth1".to_owned(), InterfaceRole::Wan),
+            ]
+        );
+
+        // Negative control: disjoint sets must never be upgraded to Shared.
+        let disjoint = partition_interface_roles(&["br0".to_owned()], &["eth1".to_owned()]);
+        assert_eq!(
+            disjoint,
+            vec![
+                ("br0".to_owned(), InterfaceRole::Lan),
+                ("eth1".to_owned(), InterfaceRole::Wan),
+            ]
+        );
+
+        // Duplicate entries within a single role must be deduplicated without upgrading to Shared.
+        let dup = partition_interface_roles(&["br0".to_owned(), "br0".to_owned()], &[]);
+        assert_eq!(dup, vec![("br0".to_owned(), InterfaceRole::Lan)]);
     }
 }

@@ -1365,15 +1365,6 @@ async fn wait_for_interfaces(
     loop {
         match resolve_interfaces(lan, wan) {
             Ok((lan, wan)) if !wan.is_empty() => {
-                if let Some(interface) = lan
-                    .iter()
-                    .find(|lan| lan.trim() != "lo" && wan.contains(lan))
-                {
-                    return Err(anyhow::anyhow!(
-                        "interface {interface:?} is both lan-interface and wan-interface; one \
-                         interface cannot carry both roles in this build"
-                    ));
-                }
                 return Ok((lan, wan));
             }
             Ok((_, wan)) => {

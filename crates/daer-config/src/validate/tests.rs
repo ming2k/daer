@@ -340,19 +340,17 @@ fn a_group_may_not_shadow_a_builtin_outbound() {
 }
 
 #[test]
-fn one_interface_cannot_be_both_lan_and_wan() {
+fn one_interface_may_carry_both_lan_and_wan_roles() {
     let mut config = valid();
     config.lan_interface = vec!["eth0".to_owned()];
     config.wan_interface = WanInterface::Named(vec!["eth0".to_owned()]);
-    let error = normalize(&mut config).expect_err("one interface cannot carry both roles");
-    assert_eq!(error.field, "lan-interface");
-    assert!(error.message.contains("both"), "{error}");
+    normalize(&mut config).expect("shared WAN/LAN interface is supported via combined hooks");
 
-    // The control: separate interfaces are the supported topology.
-    let mut config = valid();
-    config.lan_interface = vec!["eth1".to_owned()];
-    config.wan_interface = WanInterface::Named(vec!["eth0".to_owned()]);
-    normalize(&mut config).expect("separate roles are valid");
+    // Negative control: duplicating the same interface within one list is still rejected.
+    let mut dup = valid();
+    dup.lan_interface = vec!["eth0".to_owned(), "eth0".to_owned()];
+    let error = normalize(&mut dup).expect_err("duplicate lan-interface must fail");
+    assert_eq!(error.field, "lan-interface");
 }
 
 fn node(name: &str, detour: Option<&str>) -> crate::model::Node {

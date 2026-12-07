@@ -154,25 +154,26 @@ fn check_host(config: &Config) -> Result<(), ConfigError> {
         }
     }
 
-    // One interface cannot be both the client ingress and the egress side: the
-    // datapath has one role per hook, and the old combined-role classifiers were
-    // removed. An explicit overlap is rejected here; `wan-interface = "auto"` is
-    // checked again after the default route is resolved.
-    if let WanInterface::Named(wan) = &config.wan_interface
-        && let Some(interface) = config.lan_interface.iter().find(|lan| {
-            // Loopback is the test/diagnostic interface and has no real
-            // LAN/WAN role; the transparent-path fixtures use it for both.
-            lan.trim() != "lo" && wan.iter().any(|wan| wan.trim() == lan.trim())
-        })
-    {
-        return Err(ConfigError::new(
-            "lan-interface",
-            format!(
-                "interface {interface:?} is both lan-interface and wan-interface; one interface \
-                 cannot carry both roles in this build"
-            ),
-        ));
+    let mut seen_lan = BTreeSet::new();
+    for name in &config.lan_interface {
+        let trimmed = name.trim();
+        if trimmed.is_empty() {
+            return Err(ConfigError::new(
+                "lan-interface",
+                format!("names an empty interface ({name:?}); remove it"),
+            ));
+        }
+        if !seen_lan.insert(trimmed) {
+            return Err(ConfigError::new(
+                "lan-interface",
+                format!("names interface {trimmed:?} more than once"),
+            ));
+        }
     }
+
+    // An interface may appear in both `lan-interface` and `wan-interface` (single-NIC /
+    // router-on-a-stick topology); `daer-control::datapath` partitions shared interfaces
+    // onto the combined single-parse TCX hooks (`wan_lan_ingress_*` / `lan_wan_egress_*`).
     for (name, range) in [
         ("tls.fragment-length", &config.tls.fragment_length),
         ("tls.fragment-interval", &config.tls.fragment_interval),
