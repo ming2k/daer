@@ -5,10 +5,12 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.1.7] - 2026-12-07
 
 ### Fixed
 
+- **Every CI gate passes again.** The defects below are independent, each is covered by a
+  falsifier, and `v0.1.6` shipped with all seven jobs red and no published artifacts.
 - **The aarch64 release build compiles.** `Security::auto()` called
   `std::arch::is_x86_feature_detected!` unconditionally, and that macro is a compile error on
   every other target: the `aarch64` build job died in `cargo xtask preflight` before a single
