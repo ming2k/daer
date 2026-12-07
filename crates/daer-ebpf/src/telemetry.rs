@@ -209,12 +209,6 @@ pub fn event_type_name(kind: u32) -> &'static str {
         x if x == crate::generated::event_type::SYN_REBIND_REJECTED => "syn_rebind_rejected",
         x if x == crate::generated::event_type::REDIRECT_UPDATE_FAILED => "redirect_update_failed",
         x if x == crate::generated::event_type::SYN_REBIND_REROUTED => "syn_rebind_rerouted",
-        x if x == crate::generated::event_type::RESERVED_STATELESS_TCP_PASSTHROUGH => {
-            "reserved_stateless_tcp_passthrough"
-        }
-        x if x == crate::generated::event_type::RESERVED_FRAG_TAIL_PASSED => {
-            "reserved_frag_tail_passed"
-        }
         _ => "unknown",
     }
 }

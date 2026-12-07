@@ -55,7 +55,7 @@ fn compile(rules: &[&str], fallback: &str) -> (Vec<MatchSet>, Outbound, Compiled
         .map(|(index, rule)| {
             let parsed = daer_config::parse_dns_rule_expr(rule).expect("rule parses");
             daer_config::RoutingRule {
-                name: format!("r{index}"),
+                name: Some(format!("r{index}")),
                 match_expr: daer_config::MatchExpr::new(parsed.and_functions),
                 action: action_from_name(&parsed.upstream.name),
             }

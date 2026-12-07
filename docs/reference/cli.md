@@ -17,6 +17,14 @@ daer [OPTIONS] <COMMAND>
 | `-h`, `--help` | Print help information. |
 | `-V`, `--version` | Print version information. |
 
+### Exit Statuses
+
+| Code | Meaning |
+| :--- | :--- |
+| `0` | Success. |
+| `1` | Runtime, network, host-gate, or diagnostic failure (transient under systemd `Restart=on-failure`). |
+| `78` (`EX_CONFIG`) | Configuration file is missing, syntactically invalid, or fails schema/semantic validation. The shipped `daer.service` sets `RestartPreventExitStatus=78` so a broken config stops immediately instead of burning through `StartLimitBurst`. |
+
 ---
 
 ## 2. Subcommands

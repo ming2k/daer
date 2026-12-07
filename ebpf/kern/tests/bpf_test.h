@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (c) 2022-2026, daer contributors
 
-//go:build exclude
-
 #define IP4_HLEN sizeof(struct iphdr)
 #define IP6_HLEN sizeof(struct ipv6hdr)
 #define TCP_HLEN sizeof(struct tcphdr)

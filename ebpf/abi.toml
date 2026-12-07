@@ -308,21 +308,6 @@ name = "Fallback"
 rust_const = "FALLBACK"
 value = 10
 
-[[match_types]]
-name = "MustRules"
-rust_const = "MUST_RULES"
-value = 11
-
-[[match_types]]
-name = "Upstream"
-rust_const = "UPSTREAM"
-value = 12
-
-[[match_types]]
-name = "QType"
-rust_const = "QTYPE"
-value = 13
-
 # The reserved outbound ids the datapath interprets itself.
 [[outbounds]]
 name = "DIRECT"
@@ -700,26 +685,16 @@ rust_const = "SYN_REBIND_REJECTED"
 value = 5
 
 [[event_types]]
-name = "DAER_EVENT_RESERVED_STATELESS_TCP_PASSTHROUGH"
-rust_const = "RESERVED_STATELESS_TCP_PASSTHROUGH"
-value = 6
-
-[[event_types]]
-name = "DAER_EVENT_RESERVED_FRAG_TAIL_PASSED"
-rust_const = "RESERVED_FRAG_TAIL_PASSED"
-value = 7
-
-[[event_types]]
 name = "DAER_EVENT_REDIRECT_UPDATE_FAILED"
 rust_const = "REDIRECT_UPDATE_FAILED"
-value = 8
+value = 6
 
 [[event_types]]
 name = "DAER_EVENT_SYN_REBIND_REROUTED"
 rust_const = "SYN_REBIND_REROUTED"
-value = 9
+value = 7
 
 [[event_types]]
 name = "DAER_EVENT_MAX"
 rust_const = "MAX"
-value = 10
+value = 8

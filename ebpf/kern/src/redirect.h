@@ -180,9 +180,9 @@ static __always_inline bool mac6_equal(const __u8 *a, const __u8 *b)
  *     client that roams (Wi-Fi roam, VM migration) is silent for a while
  *     before it reappears on a new interface, so the window must stay short
  *     enough to recover the flow yet long enough to defeat a competing writer.
- * Every path that keeps an entry must refresh last_seen_ns: the userspace
- * janitor expires entries idle for redirectTrackTimeout, so skipping the
- * refresh would turn a live flow's reply path into a black hole.
+ * Every path that keeps an entry must refresh last_seen_ns so the entry does
+ * not become stale (allowing a competing publisher to rebind it) while the
+ * flow is still live.
  */
 static __always_inline int
 publish_redirect_track_for_packet(struct __sk_buff *skb, __u32 link_h_len,
@@ -211,9 +211,9 @@ publish_redirect_track_for_packet(struct __sk_buff *skb, __u32 link_h_len,
 		}
 		if (existing->last_seen_ns <= redirect_entry.last_seen_ns &&
 		    redirect_entry.last_seen_ns - existing->last_seen_ns <
-			    EVENT_RATE.redirect_rebind_stale_ns) {
+			    REDIRECT_REBIND_STALE_NS) {
 			bump_stat(BPF_STATS_REDIRECT_REBIND_REJECTED);
-			send_anomaly_event(EVENT_RATE.redirect_rebind_key,
+			send_anomaly_event(EVENT_RATE_KEY_REDIRECT_REBIND,
 					   DAER_EVENT_REDIRECT_REBIND_REJECTED,
 					   tuples->five.l4proto, &tuples->five);
 			return 0;
@@ -231,7 +231,7 @@ publish_redirect_track_for_packet(struct __sk_buff *skb, __u32 link_h_len,
 			bump_stat(BPF_STATS_REDIRECT_OVERFLOW);
 		else
 			bump_stat(BPF_STATS_REDIRECT_UPDATE_FAILED);
-		send_anomaly_event(EVENT_RATE.overflow_key,
+		send_anomaly_event(EVENT_RATE_KEY_OVERFLOW,
 				   DAER_EVENT_REDIRECT_UPDATE_FAILED,
 				   tuples->five.l4proto, &tuples->five);
 		return (int)map_ret;

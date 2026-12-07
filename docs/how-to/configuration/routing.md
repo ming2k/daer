@@ -22,22 +22,18 @@ flow ──▶ rule 0 match? ──yes──▶ action
 default = "proxy"
 
 [[routing.rule]]
-name = "lan"
 match = "dip(192.168.0.0/16)"
 action = "direct"
 
 [[routing.rule]]
-name = "network-manager"
 match = "pname(NetworkManager)"
 action = "direct"
 
 [[routing.rule]]
-name = "multicast"
 match = "dip(224.0.0.0/3, 'ff00::/8')"
 action = "direct"
 
 [[routing.rule]]
-name = "ads"
 match = "rule-set(ads)"
 action = "block"
 
@@ -47,7 +43,6 @@ match = "l4proto(udp) && dport(443)"
 action = "block"
 
 [[routing.rule]]
-name = "cn-direct"
 match = "rule-set(cn, cn-ip)"
 action = "direct"
 
@@ -57,15 +52,15 @@ match = "rule-set(openai, anthropic)"
 action = "proxy"
 ```
 
-Each `[[routing.rule]]` has exactly three fields:
+Each `[[routing.rule]]` has two required fields and one optional label:
 
 | Key | Type | Meaning |
 | :--- | :--- | :--- |
-| `name` | string | Required, unique stable identity used by diagnostics and tests. |
-| `match` | string | A predicate conjunction. It contains no `->` and no action. |
-| `action` | action | The egress the rule selects. |
+| `match` | string | Required. A predicate conjunction; contains no `->` and no action. |
+| `action` | action | Required. The egress the rule selects. |
+| `name` | string | Optional. Stable identity shown in `daer route --why` and logs; when set, must be non-empty and unique. |
 
-`fallback` is the action used when no rule matches. It uses the same action type as a rule.
+`default` is the fallback action used when no rule matches. It uses the same action type as a rule.
 
 ---
 
@@ -82,14 +77,13 @@ action = "proxy"  # dynamic: election selects one node
 - `direct` and `block` are **built-in outbounds**, not nodes and not elections.
 - An election is a **selector**, not an outbound. Its result is a node outbound: the selected
   node's dialer carries the flow.
-- A bare string action is only `"direct"` or `"block"`. An election must use the table form.
-  `action = "proxy"` is rejected with a message naming the replacement.
+- Any string other than `"direct"` or `"block"` must name a declared `[[election]]`.
 - A group is a candidate pool, never an action. `action = "pool"` is rejected
   unless an election named `pool` exists.
 - Built-in policy names are reserved: `direct`, `block`, `must_rules`, `<OR>`, `<AND>` may not
   be used as node, group, or election names.
 
-`fallback` uses the same vocabulary:
+`default` uses the same vocabulary:
 
 ```text
 default = "direct"
@@ -284,76 +278,20 @@ path as a real flow sees it, pass an address and `--domain`.
 
 Validation rejects:
 
-- an empty rule name, or a duplicate name;
+- an explicit blank rule name, or a duplicate name;
 - an empty `match`;
 - a `match` containing `->`;
-- a bare action string other than `direct`/`block`;
-- an election action that names an undeclared election or a group;
+- an action that names neither `direct`/`block` nor a declared `[[election]]`;
 - a node/group/election that uses a built-in policy name.
 
 ---
 
-## 9. Migrating from schema 2
-
-Schema 2’s `[routing].rules` string array is gone. Convert:
-
-```toml
-# schema 2
-[routing]
-rules = [
-    "rule-set(cn) -> direct",
-    "rule-set(ads) -> block",
-    "rule-set(ai) -> proxy",
-]
-default = "proxy"
-```
-
-to:
-
-```toml
-# schema 5
-[routing]
-default = "proxy"
-
-[routing.sniff]
-enabled = true
-timeout = "30ms"
-
-[[routing.rule]]
-name = "cn-direct"
-match = "rule-set(cn)"
-action = "direct"
-
-[[routing.rule]]
-name = "ads-block"
-match = "rule-set(ads)"
-action = "block"
-
-[[routing.rule]]
-name = "ai-proxy"
-match = "rule-set(ai)"
-action = "proxy"
-```
-
-Also replace the retired predicates:
-
-- `provider(...)` → `rule-set(...)`
-- `ip(...)` (destination) → `dip(...)`
-- `port(...)` (destination) → `dport(...)`
-- `dip(rule-set:name)` / `domain(rule-set:name)` → `ip-set(name)` / `domain-set(name)`
-
-There is no compatibility shim: every older schema is rejected by `schema = 6` validation.
-
----
-
-## 10. Common mistakes
+## 9. Common mistakes
 
 - **Naming a group instead of an election.** Rules target elections; a group is only a pool.
-- **Writing `action = "proxy"`.** A bare action is only `direct`/`block`; elections use
-  `"proxy"`.
 - **Putting `->` inside `match`.** The action is a separate field.
 - **Using `direct` as a node.** `direct` is a verdict; `[[node]] type = "direct"` is rejected.
-- **Duplicating a rule name.** Names are identities, not comments.
+- **Duplicating a rule name.** Names are optional, but when set they are unique identities.
 - **Putting a broad rule before a narrow one.** The first match wins; `--why` shows the
   shadowing.
 - **Blocking QUIC without a TCP fallback.** `match = "l4proto(udp) && dport(443)"` with

@@ -554,10 +554,10 @@ load_redirect_tuple(struct __sk_buff *skb,
  * every reply arrives on the same daer0 ingress hook.
  *
  * An unreadable L2 header is reported as "not the publisher" on purpose: the
- * conservative failure of this test is to stop refreshing the entry, which
- * lets the userspace janitor expire it, whereas the optimistic failure would
+ * conservative failure of this test is to stop refreshing the entry, letting
+ * its rebind window expire naturally, whereas the optimistic failure would
  * hand a frozen binding an unlimited lease and make the 2s window
-  * unrecoverable .
+ * unrecoverable.
  */
 static __always_inline bool
 reply_publisher_matches(struct __sk_buff *skb,

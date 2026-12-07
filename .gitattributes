@@ -11,3 +11,11 @@
 # fills it in at package-build time.) `docs/`, `crates/` and `ebpf/` stay in: the package
 # compiles and reads them.
 packaging/ export-ignore
+
+# Language statistics (GitHub Linguist): exclude vendored BTF/libbpf headers and
+# generated ABI/catalog bindings so repository stats reflect hand-written code.
+ebpf/kern/headers/** linguist-vendored
+ebpf/kern/daer_abi.h linguist-generated
+ebpf/kern/daer_abi_assertions.h linguist-generated
+crates/daer-ebpf/src/generated.rs linguist-generated
+crates/daer-observe/src/generated.rs linguist-generated

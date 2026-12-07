@@ -5,8 +5,6 @@
 // map ownership and attach domain rather than by directory convention.
 
 
-// +build ignore
-
 // Disable implicit CO-RE from vmlinux.h to bypass bad relocation.
 // Note: Previously misattributed to GCC 15 DTE. The actual root cause is that
 // pahole fails to parse DWARF5 debug info correctly, which strips UAPI structs
@@ -18,33 +16,17 @@
 
 #include "headers/errno-base.h"
 #include "headers/if_ether_defs.h"
-#include "headers/pkt_cls_defs.h"
-#include "headers/socket_defs.h"
-#include "headers/upai_in6_defs.h"
+#include "headers/uapi_in6_defs.h"
 #include "headers/vmlinux.h"
 
 #include "headers/bpf_core_read.h"
 #include "headers/bpf_endian.h"
 #include "headers/bpf_helpers.h"
-/* bpf_tracing.h (kprobe arg accessors) needs a target arch; mirror the
- * vmlinux.h fallback (x86) unless the build already selects one. */
-#if !defined(__TARGET_ARCH_x86) && !defined(__TARGET_ARCH_arm) && \
-	!defined(__TARGET_ARCH_arm64) && !defined(__TARGET_ARCH_riscv) && \
-	!defined(__TARGET_ARCH_loongarch) &&                              \
-	!defined(__TARGET_ARCH_powerpc) && !defined(__TARGET_ARCH_s390) && \
-	!defined(__TARGET_ARCH_mips)
-#define __TARGET_ARCH_x86
-#endif
-#include "headers/bpf_tracing.h"
 #include "daer_abi.h"
-// #define likely(x) x
-// #define unlikely(x) x
 #define likely(x) __builtin_expect((x), 1)
 #define unlikely(x) __builtin_expect((x), 0)
 // TCX action values. Attachment is TCX-only (ADR-0042), so the datapath uses these names
-// and never the classic TC_ACT_* vocabulary. The numeric values are the kernel ABI; the
-// arm64 and riscv vendored vmlinux headers predate the TCX enum names, but the values are
-// identical on every architecture.
+// and never the classic TC_ACT_* vocabulary. The numeric values are the stable kernel ABI.
 #define DAER_TC_NEXT (-1)
 #define DAER_TC_PASS 0
 #define DAER_TC_DROP 2
@@ -62,10 +44,8 @@
 
 #define NOWHERE_IFINDEX 0
 
-#define MAX_INTERFACE_NUM 256
 #ifndef MAX_MATCH_SET_LEN
-#define MAX_MATCH_SET_LEN \
-	(32 * 32) // Should be sync with common/consts/ebpf_sync_spec.json.
+#define MAX_MATCH_SET_LEN (32 * 32)
 #endif
 #define ROUTING_EPOCH_SLOT_NUM 2
 #define ROUTING_EPOCH_SLOT_UNKNOWN 0
@@ -79,9 +59,8 @@
 // publisher (interface/MAC) once it has been silent for this long. The window
 // must be long enough that a roaming LAN client's gap (Wi-Fi roam, VM
 // migration) does not freeze its binding, and short enough that a competing
-// writer cannot hand a live flow's reply path to itself. Userspace injects
-// EVENT_RATE.redirect_rebind_stale_ns; this is the clang-side fallback.
-#define REDIRECT_REBIND_STALE_NS_FALLBACK 2000000000ULL
+// writer cannot hand a live flow's reply path to itself.
+#define REDIRECT_REBIND_STALE_NS 2000000000ULL
 #define MAX_ROUTING_HANDOFF_NUM 65536
 #define MAX_COOKIE_PID_PNAME_MAPPING_NUM 65536
 #define MAX_DOMAIN_ROUTING_NUM 65536

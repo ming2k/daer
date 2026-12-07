@@ -141,7 +141,13 @@ impl CanonicalHasher {
         self.write_strings_presence(rules.len());
         for rule in rules {
             self.write_byte(1);
-            self.write_string(&rule.name);
+            match rule.name.as_deref() {
+                Some(name) => {
+                    self.write_byte(1);
+                    self.write_string(name);
+                }
+                None => self.write_byte(0),
+            }
             self.write_functions(&rule.match_expr.and_functions);
             self.write_action(&rule.action);
         }
@@ -170,7 +176,7 @@ mod tests {
 
     fn rule(name: &str, expr: &str) -> RoutingRule {
         RoutingRule {
-            name: name.to_owned(),
+            name: Some(name.to_owned()),
             match_expr: daer_config::parse_match_expr(expr).expect("parses"),
             action: OutboundAction::Builtin(BuiltinOutbound::Direct),
         }

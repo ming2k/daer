@@ -343,7 +343,6 @@ static __noinline int route_loop_cb(__u32 index, void *data)
 		if (route_eval_match(ctx, match_set, logical_index, l4proto_type,
 				     ipversion_type, pname, is_wan, dscp))
 			return 1;
-	} else {
 	}
 
 	return route_finalize_match(ctx, match_set);

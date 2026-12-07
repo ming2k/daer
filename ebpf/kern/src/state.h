@@ -42,11 +42,6 @@ struct {
 	__uint(max_entries, MAX_REDIRECT_TRACK_NUM);
 } redirect_track SEC(".maps");
 
-struct ip_port {
-	union ip6 ip;
-	__be16 port;
-};
-
 // routing_result: routing decision for userspace cache and first-packet handoff.
 struct routing_result {
 	__u32 mark;
@@ -150,7 +145,6 @@ struct {
 	__uint(type, BPF_MAP_TYPE_ARRAY_OF_MAPS);
 	__uint(key_size, sizeof(__u32));
 	__uint(max_entries, MAX_LPM_NUM);
-	// __uint(pinning, LIBBPF_PIN_BY_NAME);
 	__array(values, struct map_lpm_type);
 } lpm_array_map SEC(".maps");
 
@@ -171,7 +165,7 @@ struct port_range {
  */
 struct match_set {
 	union {
-		__u8 __value[16]; // Placeholder for bpf2go.
+		__u8 __value[16]; // 16-byte raw payload shared across match operands.
 
 		__u32 index;
 		struct port_range port_range;
@@ -192,7 +186,6 @@ struct {
 	__type(key, __u32);
 	__type(value, struct match_set);
 	__uint(max_entries, ROUTING_EPOCH_SLOT_NUM * MAX_MATCH_SET_LEN);
-	// __uint(pinning, LIBBPF_PIN_BY_NAME);
 } routing_map SEC(".maps");
 
 // Each slot holds the active routing rules length for that epoch.
@@ -228,12 +221,6 @@ struct {
 	__type(value, struct domain_routing);
 	__uint(max_entries, ROUTING_EPOCH_SLOT_NUM * MAX_DOMAIN_ROUTING_NUM);
 } domain_routing_map SEC(".maps");
-
-struct ip_port_proto {
-	__u32 ip[4];
-	__be16 port;
-	__u8 proto;
-};
 
 struct pid_pname {
 	__u64 last_seen_ns;
@@ -344,8 +331,8 @@ struct conn_state {
 	// TCP state. UDP entries leave this as TCP_STATE_ACTIVE.
 	__u8 state;
 
-	// Last seen timestamp in nanoseconds (bpf_ktime_get_ns).
-	// Userspace janitor periodically cleans up expired entries by protocol.
+	// Last seen timestamp in nanoseconds (bpf_ktime_get_ns), used by
+	// in-kernel TTL expiry checks; capacity is bounded by kernel LRU.
 	__u64 last_seen_ns;
 
 	// Embedded routing decision result for this flow.
@@ -369,12 +356,8 @@ struct {
 } conn_state_map SEC(".maps");
 
 
-// Per-packet datapath counters, indexed by enum bpf_stats_key. Userspace reads
-// them on the janitor tick (readMapOverflowCounters / checkBpfMapHealth); the
-// pre-existing conn-state overflow keys additionally drive the janitor's
-// pressure mode. Keys are a userspace-visible contract: mirror any change in
-// control/event_rate_contract.go (guarded by
-// TestBpfStatsKeysParityWithKernelSource).
+// Per-packet datapath counters, indexed by enum bpf_stats_key (declared in
+// ebpf/abi.toml and read by daer-ebpf::telemetry).
 struct {
 	__uint(type, BPF_MAP_TYPE_ARRAY);
 	__type(key, __u32);
@@ -393,62 +376,26 @@ static __always_inline void bump_stat(__u32 key)
 		__sync_fetch_and_add(counter, 1);
 }
 
-// Event rate-limit constants are owned by userspace and injected through the
-// .rodata datasec at load time (same mechanism as struct daer_param). The
-// initializers below are clang-side fallbacks: Go overwrites the variable
-// before LoadAndAssign, and the ARRAY capacity is derived from the same
-// userspace key there, so the key-domain/capacity pairing has a single
-// owner instead of a two-sided convention.
-struct daer_event_rate {
-	__u64 window_ns;                // per-key minimum spacing between emissions
-	__u64 redirect_rebind_stale_ns; // reply-binding freeze window
-	__u32 blocked_key;              // reserved rate key for DAER_EVENT_BLOCKED
-	__u32 redirect_rebind_key;      // ... DAER_EVENT_REDIRECT_REBIND_REJECTED
-	__u32 overflow_key;             // ... the conn-state/map overflow events
-	__u32 syn_rebind_key;           // ... DAER_EVENT_SYN_REBIND_REJECTED
-	// stateless_tcp_key and frag_tail_key are reserved: the two event types
-	// they throttled (6 and 7) are no longer emitted, because a by-design
-	// passthrough must not warn per event. They stay in place so the .rodata
-	// layout, the ARRAY capacity derived from the highest key, and the
-	// userspace mirror (eventRateSpec in control/event_rate_contract.go) stay
-	// byte-identical.
-	__u32 stateless_tcp_key;        // reserved: DAER_EVENT_RESERVED_* (6)
-	__u32 frag_tail_key;            // reserved: DAER_EVENT_RESERVED_* (7)
-	// Explicit padding: the Go mirror is written with packed binary encoding,
-	// so the C layout must not carry implicit alignment holes either.
-	__u32 padding[2];
-};
+// Event rate-limit parameters. Outbound ids occupy 0..255 for
+// DAER_EVENT_BLOCKED_ALIVE; datapath-wide event types use reserved keys
+// starting at 256 so the two key domains cannot collide.
+#define EVENT_RATE_WINDOW_NS           1000000000ULL
+#define EVENT_RATE_KEY_BLOCKED         256
+#define EVENT_RATE_KEY_REDIRECT_REBIND 257
+#define EVENT_RATE_KEY_OVERFLOW        258
+#define EVENT_RATE_KEY_SYN_REBIND      259
+#define EVENT_RATE_KEY_MAX             EVENT_RATE_KEY_SYN_REBIND
 
-// window_ns first keeps the struct free of implicit padding.
-const volatile struct daer_event_rate EVENT_RATE = {
-	.window_ns = 1000000000ULL,
-	.redirect_rebind_stale_ns = REDIRECT_REBIND_STALE_NS_FALLBACK,
-	.blocked_key = 256,
-	.redirect_rebind_key = 257,
-	.overflow_key = 258,
-	.syn_rebind_key = 259,
-	.stateless_tcp_key = 260,
-	.frag_tail_key = 261,
-};
-
-// Map definitions need an integer constant expression for max_entries, so
-// the fallback stays a macro; the authoritative capacity is re-derived from
-// the injected EVENT_RATE keys on the Go side (tuneEventRateMap).
-#define EVENT_RATE_KEY_MAX_FALLBACK 261
-
-// alive_block_rate_map rate-limits event emission: key = outbound id for
-// DAER_EVENT_BLOCKED_ALIVE, or one of the reserved EVENT_RATE keys beyond the
-// 0..255 outbound domain for the datapath-wide event types; value = last
-// emission time (CLOCK_MONOTONIC ns). Without this, an outbound that is not
-// alive (or a blocked-flow / overflow / rebind flood) would emit one event per
-// packet and flood the ringbuf, starving the consumed event types. Key domains
-// cannot collide: outbound ids live in the 0..255 u8 domain while the reserved
-// keys start at 256.
+// alive_block_rate_map rate-limits event emission: key = outbound id (0..255)
+// for DAER_EVENT_BLOCKED_ALIVE, or one of EVENT_RATE_KEY_* (256..) for
+// datapath-wide event types; value = last emission time (CLOCK_MONOTONIC ns).
+// Without this, a dead outbound or anomaly flood would emit one event per
+// packet and starve the ringbuf.
 struct {
 	__uint(type, BPF_MAP_TYPE_ARRAY);
 	__type(key, __u32);
 	__type(value, __u64);
-	__uint(max_entries, EVENT_RATE_KEY_MAX_FALLBACK + 1);
+	__uint(max_entries, EVENT_RATE_KEY_MAX + 1);
 } alive_block_rate_map SEC(".maps");
 
 // Events delivered to userspace via ring buffer.

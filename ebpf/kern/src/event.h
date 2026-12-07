@@ -77,7 +77,7 @@ blocked_event_rate_limited(__u32 key)
 	__u64 old = *last;
 	__u64 now = bpf_ktime_get_ns();
 
-	if (now - old < EVENT_RATE.window_ns)
+	if (now - old < EVENT_RATE_WINDOW_NS)
 		return true;
 	if (__sync_val_compare_and_swap(last, old, now) != old)
 		return true;
@@ -101,14 +101,12 @@ send_blocked_alive_event(__u8 outbound, __u8 l4proto, const __u32 *sip,
 }
 
 // send_blocked_event emits DAER_EVENT_BLOCKED (type 0) at most once per
-// second. The event has no userspace consumer today, and an unthrottled
-// blocked-flow flood (e.g. an attacker hitting a block rule at line rate)
-// would occupy ringbuf space that the consumed event types (1/2/3) need.
+// second so a blocked-flow flood cannot starve the ringbuf.
 static __always_inline void
 send_blocked_event(__u8 outbound, __u8 l4proto, const __u32 *sip,
 		   const __u32 *dip, __u16 sport, __u16 dport)
 {
-	if (blocked_event_rate_limited(EVENT_RATE.blocked_key))
+	if (blocked_event_rate_limited(EVENT_RATE_KEY_BLOCKED))
 		return;
 
 	send_daer_event(DAER_EVENT_BLOCKED, 0, NULL, false, outbound, l4proto, sip,

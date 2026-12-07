@@ -111,7 +111,8 @@ sudo daer run -c /etc/daer/config.toml
 项目深入指引与技术手册遵循 Diátaxis 架构规范组织于 `docs/` 目录：
 
 - [新手入门教程](docs/tutorials/getting-started.md) &mdash; 从零开始的安装、配置与首次运行实战。
-- [配置参考手册](docs/reference/configuration.md) &mdash; 完整的 TOML 配置项规范与参数说明。
+- [配置指南（渐进式）](docs/how-to/configuration/index.md) &mdash; 从最小单文件配置到协议、分流、DNS 与多文件拆分的分步指南。
+- [配置参考手册](docs/reference/configuration.md) &mdash; 完整的 TOML 配置项字段字典与规范。
 - [CLI 命令参考手册](docs/reference/cli.md) &mdash; 完整的命令行子命令及参数说明。
 - [网络诊断与排错指南](docs/how-to/diagnostics.md) &mdash; 路由判定仿真、节点健康检测与故障定位。
 - [生产环境部署实践](docs/how-to/deployment.md) &mdash; Systemd 单元配置、防火墙交互与性能调优。

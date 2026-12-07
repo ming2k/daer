@@ -248,9 +248,10 @@ impl fmt::Display for Explanation {
             "{} → {}  [{}]",
             self.source, self.destination, self.generation
         )?;
-        match &self.rule_name {
-            Some(name) => writeln!(f, "  decided by : rule {name:?}: {}", self.rule_text)?,
-            None => writeln!(f, "  decided by : {}", self.rule_text)?,
+        match (self.rule, &self.rule_name) {
+            (_, Some(name)) => writeln!(f, "  decided by : rule {name:?}: {}", self.rule_text)?,
+            (Some(index), None) => writeln!(f, "  decided by : rule #{index}: {}", self.rule_text)?,
+            (None, None) => writeln!(f, "  decided by : {}", self.rule_text)?,
         }
         write!(
             f,
@@ -1374,7 +1375,7 @@ impl Router {
         let (rule_name, rule_text) = match verdict.rule {
             Some(index) => self.program.rules.get(index).map_or_else(
                 || (None, "<rule index out of range>".to_owned()),
-                |rule| (Some(rule.name.clone()), rule.to_string()),
+                |rule| (rule.name.clone(), rule.to_string()),
             ),
             None => (None, format!("fallback -> {}", self.fallback)),
         };

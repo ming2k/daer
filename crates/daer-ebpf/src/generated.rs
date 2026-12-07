@@ -165,9 +165,6 @@ pub mod match_type {
     pub const PROCESS_NAME: u8 = 8;
     pub const DSCP: u8 = 9;
     pub const FALLBACK: u8 = 10;
-    pub const MUST_RULES: u8 = 11;
-    pub const UPSTREAM: u8 = 12;
-    pub const QTYPE: u8 = 13;
 }
 
 /// The reserved outbound ids.
@@ -228,11 +225,9 @@ pub mod event_type {
     pub const BLOCKED_ALIVE: u32 = 3;
     pub const REDIRECT_REBIND_REJECTED: u32 = 4;
     pub const SYN_REBIND_REJECTED: u32 = 5;
-    pub const RESERVED_STATELESS_TCP_PASSTHROUGH: u32 = 6;
-    pub const RESERVED_FRAG_TAIL_PASSED: u32 = 7;
-    pub const REDIRECT_UPDATE_FAILED: u32 = 8;
-    pub const SYN_REBIND_REROUTED: u32 = 9;
-    pub const MAX: u32 = 10;
+    pub const REDIRECT_UPDATE_FAILED: u32 = 6;
+    pub const SYN_REBIND_REROUTED: u32 = 7;
+    pub const MAX: u32 = 8;
 }
 
 /// `struct daer_event`, generated from `ebpf/abi.toml`.

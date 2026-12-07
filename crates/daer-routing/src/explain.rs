@@ -370,7 +370,7 @@ mod tests {
         let parsed: Vec<_> = rules
             .iter()
             .map(|(name, expr, action_name)| daer_config::RoutingRule {
-                name: (*name).to_owned(),
+                name: Some((*name).to_owned()),
                 match_expr: daer_config::parse_match_expr(expr).expect("parses"),
                 action: action(action_name),
             })

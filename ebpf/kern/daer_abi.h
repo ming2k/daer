@@ -45,10 +45,7 @@ enum __attribute__((packed)) MatchType {
 	MatchType_Mac = 7,
 	MatchType_ProcessName = 8,
 	MatchType_Dscp = 9,
-	MatchType_Fallback = 10,
-	MatchType_MustRules = 11,
-	MatchType_Upstream = 12,
-	MatchType_QType = 13
+	MatchType_Fallback = 10
 };
 
 /* The reserved outbound ids the datapath interprets itself. */
@@ -103,11 +100,9 @@ enum daer_event_type {
 	DAER_EVENT_BLOCKED_ALIVE = 3,
 	DAER_EVENT_REDIRECT_REBIND_REJECTED = 4,
 	DAER_EVENT_SYN_REBIND_REJECTED = 5,
-	DAER_EVENT_RESERVED_STATELESS_TCP_PASSTHROUGH = 6,
-	DAER_EVENT_RESERVED_FRAG_TAIL_PASSED = 7,
-	DAER_EVENT_REDIRECT_UPDATE_FAILED = 8,
-	DAER_EVENT_SYN_REBIND_REROUTED = 9,
-	DAER_EVENT_MAX = 10
+	DAER_EVENT_REDIRECT_UPDATE_FAILED = 6,
+	DAER_EVENT_SYN_REBIND_REROUTED = 7,
+	DAER_EVENT_MAX = 8
 };
 
 

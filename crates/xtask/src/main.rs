@@ -118,15 +118,11 @@ fn build_ebpf(build_tests: bool) {
         }
     }
 
-    // Create symlinks for headers and include
+    // Symlink the vendored BTF/libbpf headers into the build tree.
     #[cfg(unix)]
     {
         use std::os::unix::fs::symlink;
         let _ = symlink(&headers, build_dir.join("headers"));
-        let include_dir = datapath_src.join("include");
-        if include_dir.is_dir() {
-            let _ = symlink(&include_dir, build_dir.join("include"));
-        }
     }
 
     let out_file = out_dir.join("datapath.bpf.o");
@@ -424,20 +420,6 @@ pub(crate) fn install_layout(
     for directory in [&bin_dir, &lib_dir, &unit_dir] {
         fs::create_dir_all(directory)
             .map_err(|error| format!("cannot create {}: {error}", directory.display()))?;
-    }
-
-    // Pre-TCX releases installed a separate cleanup binary and a differently named
-    // object. They are not part of the current set; remove them from a live `/usr`
-    // or a reused staging tree so an upgrade cannot leave an orphan helper behind.
-    for legacy in [bin_dir.join("daer-cleanup"), lib_dir.join("datapath.o")] {
-        if let Err(error) = fs::remove_file(&legacy)
-            && error.kind() != std::io::ErrorKind::NotFound
-        {
-            return Err(format!(
-                "cannot remove legacy {}: {error}",
-                legacy.display()
-            ));
-        }
     }
 
     let mut installed = Vec::with_capacity(binaries.len() + 2);
@@ -738,25 +720,6 @@ mod tests {
     }
 
     #[test]
-    fn a_reused_staging_tree_does_not_keep_pre_tcx_artifacts() {
-        let root = temporary_root();
-        let destdir = root.join("stage");
-        let legacy_bin = destdir.join("usr/bin/daer-cleanup");
-        let legacy_object = destdir.join("usr/lib/daer/datapath.o");
-        fs::create_dir_all(legacy_bin.parent().expect("bin parent")).expect("create bin dir");
-        fs::create_dir_all(legacy_object.parent().expect("object parent"))
-            .expect("create object dir");
-        fs::write(&legacy_bin, b"old cleanup").expect("write legacy cleanup");
-        fs::write(&legacy_object, b"old object").expect("write legacy object");
-
-        install_layout(&root, "/usr", &destdir).expect("install layout");
-
-        assert!(!legacy_bin.exists(), "legacy cleanup must be removed");
-        assert!(!legacy_object.exists(), "legacy object must be removed");
-        fs::remove_dir_all(&root).expect("remove fake workspace");
-    }
-
-    #[test]
     fn the_package_plan_uses_the_install_task_instead_of_a_second_artifact_list() {
         let plan = fs::read_to_string(workspace_root().join("packaging/daer.plan.toml"))
             .expect("read the package plan");
@@ -817,5 +780,224 @@ mod tests {
             install_target_prefix("/usr/local", Path::new("/tmp/pkg")),
             PathBuf::from("/tmp/pkg/usr/local")
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn install_script_backs_up_upgrades_rolls_back_prunes_and_rejects_corrupt_backups() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let script = workspace_root().join("scripts/install.sh");
+        let work = temporary_root();
+        let install_root = work.join("live_root");
+        let backup_root = work.join("backups");
+        let stage_v1 = work.join("stage_v1");
+        let stage_v2 = work.join("stage_v2");
+        let stage_v3 = work.join("stage_v3");
+        let stage_v4 = work.join("stage_v4");
+        fs::create_dir_all(&install_root).expect("create live root");
+
+        let write_stage = |stage: &Path, version: &str| {
+            let bin = stage.join("usr/bin/daer");
+            let drb = stage.join("usr/bin/daer-drb");
+            let obj = stage.join("usr/lib/daer/datapath.bpf.o");
+            let unit = stage.join("usr/lib/systemd/system/daer.service");
+            for p in [&bin, &drb, &obj, &unit] {
+                fs::create_dir_all(p.parent().expect("parent")).expect("mkdir");
+            }
+            fs::write(&bin, format!("#!/bin/sh\necho 'daer {version}'\n")).expect("write daer");
+            fs::set_permissions(&bin, fs::Permissions::from_mode(0o755)).expect("chmod daer");
+            fs::write(&drb, format!("drb-{version}")).expect("write daer-drb");
+            fs::set_permissions(&drb, fs::Permissions::from_mode(0o755)).expect("chmod drb");
+            fs::write(&obj, format!("obj-{version}")).expect("write obj");
+            fs::set_permissions(&obj, fs::Permissions::from_mode(0o644)).expect("chmod obj");
+            fs::write(&unit, format!("unit-{version}")).expect("write unit");
+            fs::set_permissions(&unit, fs::Permissions::from_mode(0o644)).expect("chmod unit");
+        };
+
+        write_stage(&stage_v1, "1.0.0");
+        write_stage(&stage_v2, "2.0.0");
+        write_stage(&stage_v3, "3.0.0");
+        write_stage(&stage_v4, "4.0.0");
+
+        let run_stage_install = |stage: &Path, keep: &str| {
+            Command::new("bash")
+                .arg("-c")
+                .arg(r#"source "$1"; validate_env; backup_existing "$2"; install_from_stage "$2""#)
+                .arg("_")
+                .arg(&script)
+                .arg(stage)
+                .env("DAER_INSTALL_ROOT", &install_root)
+                .env("DAER_BACKUP_DIR", &backup_root)
+                .env("DAER_BACKUP_KEEP", keep)
+                .env("DAER_NO_SUDO", "1")
+                .output()
+                .expect("run install helper")
+        };
+
+        // 1. Fresh install: installs v1, creates no backup.
+        let out = run_stage_install(&stage_v1, "2");
+        assert!(
+            out.status.success(),
+            "fresh install failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(
+            !backup_root.exists(),
+            "fresh install must not create a backup directory"
+        );
+        assert_eq!(
+            fs::read_to_string(install_root.join("usr/lib/daer/datapath.bpf.o")).expect("read v1"),
+            "obj-1.0.0"
+        );
+
+        // 2. Upgrade v1 -> v2: backs up v1 with manifest, meta, and relative latest symlink.
+        let out = run_stage_install(&stage_v2, "2");
+        assert!(
+            out.status.success(),
+            "upgrade v1->v2 failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(
+            fs::read_to_string(install_root.join("usr/lib/daer/datapath.bpf.o")).expect("read v2"),
+            "obj-2.0.0"
+        );
+        let latest_link = fs::read_link(backup_root.join("latest")).expect("latest symlink");
+        assert!(
+            !latest_link.is_absolute(),
+            "latest symlink should be relative: {latest_link:?}"
+        );
+        let v1_backup = backup_root.join(&latest_link);
+        assert!(v1_backup.join("manifest.sha256").is_file());
+        assert!(v1_backup.join("meta").is_file());
+
+        // --list-backups lists the snapshot, marks (latest), and includes version metadata.
+        let list_out = Command::new(&script)
+            .arg("--list-backups")
+            .env("DAER_INSTALL_ROOT", &install_root)
+            .env("DAER_BACKUP_DIR", &backup_root)
+            .env("DAER_NO_SUDO", "1")
+            .output()
+            .expect("run --list-backups");
+        assert!(list_out.status.success());
+        let list_stdout = String::from_utf8_lossy(&list_out.stdout);
+        assert!(list_stdout.contains("(latest)"), "{list_stdout}");
+        assert!(list_stdout.contains("daer 1.0.0"), "{list_stdout}");
+
+        // 3. Rollback restores v1 contents and permissions.
+        let rb_out = Command::new(&script)
+            .arg("--rollback")
+            .env("DAER_INSTALL_ROOT", &install_root)
+            .env("DAER_BACKUP_DIR", &backup_root)
+            .env("DAER_NO_SUDO", "1")
+            .output()
+            .expect("run --rollback");
+        assert!(
+            rb_out.status.success(),
+            "rollback failed: {}",
+            String::from_utf8_lossy(&rb_out.stderr)
+        );
+        assert_eq!(
+            fs::read_to_string(install_root.join("usr/lib/daer/datapath.bpf.o"))
+                .expect("read rolled back"),
+            "obj-1.0.0"
+        );
+        let mode = fs::metadata(install_root.join("usr/bin/daer"))
+            .expect("stat daer")
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(mode, 0o755);
+
+        // 4. Negative controls (falsifiers):
+        // 4a. Invalid DAER_BACKUP_KEEP fails fast.
+        let bad_keep = Command::new(&script)
+            .arg("--list-backups")
+            .env("DAER_INSTALL_ROOT", &install_root)
+            .env("DAER_BACKUP_DIR", &backup_root)
+            .env("DAER_BACKUP_KEEP", "0")
+            .env("DAER_NO_SUDO", "1")
+            .output()
+            .expect("run with invalid keep");
+        assert!(!bad_keep.status.success(), "DAER_BACKUP_KEEP=0 must fail");
+
+        // 4b. Arbitrary non-backup directory is rejected before touching live_root.
+        let fake_dir = work.join("not_a_backup");
+        fs::create_dir_all(&fake_dir).expect("mkdir fake");
+        fs::write(fake_dir.join("evil"), "nope").expect("write evil");
+        let bad_dir = Command::new(&script)
+            .args(["--rollback", fake_dir.to_str().expect("utf8")])
+            .env("DAER_INSTALL_ROOT", &install_root)
+            .env("DAER_BACKUP_DIR", &backup_root)
+            .env("DAER_NO_SUDO", "1")
+            .output()
+            .expect("run rollback on non-backup");
+        assert!(
+            !bad_dir.status.success(),
+            "non-backup directory must be rejected"
+        );
+
+        // 4c. Corrupted backup (SHA-256 mismatch) is rejected without modifying live_root.
+        // First re-upgrade to v2 so live_root has v2.
+        assert!(run_stage_install(&stage_v2, "2").status.success());
+        let corrupt_backup =
+            backup_root.join(fs::read_link(backup_root.join("latest")).expect("link"));
+        fs::write(
+            corrupt_backup.join("files/usr/lib/daer/datapath.bpf.o"),
+            "corrupted",
+        )
+        .expect("corrupt backup");
+        let bad_sha = Command::new(&script)
+            .arg("--rollback")
+            .env("DAER_INSTALL_ROOT", &install_root)
+            .env("DAER_BACKUP_DIR", &backup_root)
+            .env("DAER_NO_SUDO", "1")
+            .output()
+            .expect("run rollback on corrupt backup");
+        assert!(
+            !bad_sha.status.success(),
+            "corrupted backup must fail checksum verification"
+        );
+        assert_eq!(
+            fs::read_to_string(install_root.join("usr/lib/daer/datapath.bpf.o"))
+                .expect("live root untouched"),
+            "obj-2.0.0",
+            "failed rollback must not modify live files"
+        );
+
+        // 4d. Extra unverified file injected into files/ is rejected.
+        assert!(run_stage_install(&stage_v3, "2").status.success());
+        let latest_dir = backup_root.join(fs::read_link(backup_root.join("latest")).expect("link"));
+        fs::write(latest_dir.join("files/usr/bin/unlisted"), "sneaky").expect("inject file");
+        let bad_count = Command::new(&script)
+            .arg("--rollback")
+            .env("DAER_INSTALL_ROOT", &install_root)
+            .env("DAER_BACKUP_DIR", &backup_root)
+            .env("DAER_NO_SUDO", "1")
+            .output()
+            .expect("run rollback with extra file");
+        assert!(
+            !bad_count.status.success(),
+            "unverified extra file must fail rollback"
+        );
+        assert!(
+            !install_root.join("usr/bin/unlisted").exists(),
+            "extra file must not be installed"
+        );
+
+        // 5. Retention pruning: keep=2 retains at most 2 snapshots and keeps latest valid.
+        assert!(run_stage_install(&stage_v4, "2").status.success());
+        let snapshot_count = fs::read_dir(&backup_root)
+            .expect("read backup_root")
+            .filter_map(Result::ok)
+            .filter(|e| e.file_type().map(|t| t.is_dir()).unwrap_or(false))
+            .count();
+        assert_eq!(snapshot_count, 2, "pruning must retain exactly 2 backups");
+        assert!(
+            backup_root.join("latest").join("manifest.sha256").is_file(),
+            "latest symlink must remain valid after pruning"
+        );
+
+        fs::remove_dir_all(&work).expect("remove fake workspace");
     }
 }

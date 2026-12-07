@@ -105,7 +105,8 @@ pub async fn run(options: RunOptions) -> anyhow::Result<()> {
     // The bootstrap subscriber was installed before `load_resolved`, so subscription and
     // provider warnings are visible. This applies the configuration's level; a malformed
     // directive is a startup error, not a silent fallback to `info`.
-    super::set_log_filter(&loaded.log_level).map_err(anyhow::Error::msg)?;
+    super::set_log_filter(&loaded.log_level)
+        .map_err(|msg| anyhow::Error::new(daer_config::ConfigError::new("log-level", msg)))?;
     for warning in &resolved.warnings {
         daer_observe::warn!(daer_observe::EventCode::DaemonConfigWarning,%warning, "configuration warning");
     }

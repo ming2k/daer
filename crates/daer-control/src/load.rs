@@ -20,6 +20,7 @@
 
 use std::path::{Path, PathBuf};
 
+use anyhow::Context;
 use daer_config::toml_config::{self, Loaded};
 use daer_outbound::SocketConfig;
 
@@ -127,8 +128,7 @@ pub async fn load_resolved_with_socket_config(
         config,
         warnings: loader_warnings,
         ..
-    } = toml_config::load(path)
-        .map_err(|error| anyhow::anyhow!("failed to load {}: {error}", path.display()))?;
+    } = toml_config::load(path).with_context(|| format!("failed to load {}", path.display()))?;
     warnings.extend(loader_warnings);
 
     let directory = files
@@ -159,8 +159,7 @@ pub async fn load_resolved_with_socket_config(
         }
     }
 
-    daer_config::validate::validate_chain_graph(&config)
-        .map_err(|error| anyhow::anyhow!("invalid configuration: {error}"))?;
+    daer_config::validate::validate_chain_graph(&config).context("invalid configuration")?;
 
     let rule_providers =
         resolve_rule_providers_with(&config, &directory, timeout, socket_config).await;

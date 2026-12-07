@@ -1130,13 +1130,15 @@
           "type": "string"
         },
         "name": {
-          "description": "Stable identity for diagnostics, logs and tests. Must be unique.",
-          "type": "string"
+          "description": "Optional stable identity for diagnostics, logs and tests. When set, must be non-empty\nand unique across `[[routing.rule]]`.",
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "additionalProperties": false,
       "required": [
-        "name",
         "match",
         "action"
       ]

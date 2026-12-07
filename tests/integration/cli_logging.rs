@@ -37,6 +37,13 @@ fn an_unparseable_log_level_fails_the_pre_bind_gate() {
         !output.status.success(),
         "a malformed log-level must not silently fall back to info"
     );
+    // `check` is the deployment gate for the same failure `run` reports, so the two must agree
+    // on exit status 78 (`EX_CONFIG`); see `cli_preflight::configuration_errors_exit_with_ex_config_78`.
+    assert_eq!(
+        output.status.code(),
+        Some(78),
+        "a malformed log-level is a configuration error, not a runtime one"
+    );
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(stderr.contains("log-level"), "{stderr}");
     let _ = fs::remove_dir_all(&dir);

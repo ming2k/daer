@@ -114,7 +114,8 @@ For configuration syntax and deployment recipes, consult the [Documentation](doc
 Detailed guides and specifications are organized within the `docs/` directory:
 
 - [Getting Started Tutorial](docs/tutorials/getting-started.md) &mdash; End-to-end setup and first run.
-- [Configuration Reference](docs/reference/configuration.md) &mdash; Complete TOML configuration options and syntax.
+- [Configuration Guide](docs/how-to/configuration/index.md) &mdash; Progressive, task-oriented guide from minimal config to protocols, routing, DNS, and modular includes.
+- [Configuration Reference](docs/reference/configuration.md) &mdash; Exhaustive TOML schema and field-by-field reference.
 - [CLI Reference](docs/reference/cli.md) &mdash; Detailed command-line flags, subcommands, and usage.
 - [Network Diagnostics](docs/how-to/diagnostics.md) &mdash; Verifying routing decisions and node health.
 - [Production Deployment](docs/how-to/deployment.md) &mdash; Systemd service units and firewall integration.

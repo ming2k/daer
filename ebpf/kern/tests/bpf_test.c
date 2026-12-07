@@ -1343,7 +1343,7 @@ int testcheck_wan_udp_new_outbound_obeys_connectivity_change(
 
 // Blocked-event rate-limit regression. DAER_EVENT_BLOCKED (type 0) shares
 // alive_block_rate_map with the per-outbound DAER_EVENT_BLOCKED_ALIVE
-// domains. The reserved EVENT_RATE.blocked_key slot must resolve inside the
+// domains. The reserved EVENT_RATE_KEY_BLOCKED slot must resolve inside the
 // ARRAY (previously 0xFFFFFFFF exceeded max_entries, so every lookup
 // failed and type-0 emissions were suppressed forever) and each key must
 // keep an independent 1s budget.
@@ -1363,7 +1363,7 @@ SEC("classifier/check/blocked_event_rate_limit")
 int testcheck_blocked_event_rate_limit(struct __sk_buff *skb)
 {
 	__u32 alive_key = OUTBOUND_USER_DEFINED_MIN;
-	__u32 blocked_key = EVENT_RATE.blocked_key;
+	__u32 blocked_key = EVENT_RATE_KEY_BLOCKED;
 	__u64 now = bpf_ktime_get_ns();
 	__u64 zero = 0;
 	__u64 *last;
@@ -2875,7 +2875,7 @@ int test_ab_lan_ingress_udp6_dns_local_pktgen(struct __sk_buff *skb)
  * D4 datapath visibility / robustness regression tests.
  *
  * Each program returns 0 on success and a distinct non-zero code on failure
- * (asserted by ab_regression_test.go). Counter assertions use deltas: all
+ * (asserted by tests/e2e/ebpf_datapath.rs). Counter assertions use deltas: all
  * ab_test programs share one loaded object, and therefore one bpf_stats_map.
  * Header bytes are written raw so the tests do not depend on the host's UAPI
  * bitfield layout.
@@ -3081,7 +3081,7 @@ int test_ab_redirect_rebind_lock(struct __sk_buff *skb)
 
 	/* 4) Once stale, the rebind is allowed (roaming client recovery). */
 	entry->last_seen_ns = bpf_ktime_get_ns() -
-			      (EVENT_RATE.redirect_rebind_stale_ns +
+			      (REDIRECT_REBIND_STALE_NS +
 			       1000000000ULL);
 	if (publish_redirect_track_for_packet(skb, ETH_HLEN, &tuples,
 					      &publisher_b, 1))
@@ -3542,11 +3542,13 @@ static __always_inline bool ab_rate_slot_is_untouched(__u32 key)
 SEC("classifier/ab_test/stateless_tcp_passthrough")
 int test_ab_stateless_tcp_passthrough(struct __sk_buff *skb)
 {
-	__u32 key = EVENT_RATE.stateless_tcp_key;
 	__u64 before;
 	int i;
 
-	if (!ab_rate_slot_armed_at_zero(key))
+	if (!ab_rate_slot_armed_at_zero(EVENT_RATE_KEY_BLOCKED) ||
+	    !ab_rate_slot_armed_at_zero(EVENT_RATE_KEY_REDIRECT_REBIND) ||
+	    !ab_rate_slot_armed_at_zero(EVENT_RATE_KEY_OVERFLOW) ||
+	    !ab_rate_slot_armed_at_zero(EVENT_RATE_KEY_SYN_REBIND))
 		return 1;
 
 	before = ab_read_stat(BPF_STATS_STATELESS_TCP_PASSTHROUGH);
@@ -3562,7 +3564,10 @@ int test_ab_stateless_tcp_passthrough(struct __sk_buff *skb)
 	    before + AB_PASSTHROUGH_BURST_PACKETS)
 		return 4;
 	/* The event bound is zero: no packet of the burst emitted anything. */
-	if (!ab_rate_slot_is_untouched(key))
+	if (!ab_rate_slot_is_untouched(EVENT_RATE_KEY_BLOCKED) ||
+	    !ab_rate_slot_is_untouched(EVENT_RATE_KEY_REDIRECT_REBIND) ||
+	    !ab_rate_slot_is_untouched(EVENT_RATE_KEY_OVERFLOW) ||
+	    !ab_rate_slot_is_untouched(EVENT_RATE_KEY_SYN_REBIND))
 		return 5;
 	return 0;
 }
@@ -3624,11 +3629,13 @@ int test_ab_unsolicited_udp_wan_ingress(struct __sk_buff *skb)
 SEC("classifier/ab_test/frag_tail_passthrough")
 int test_ab_frag_tail_passthrough(struct __sk_buff *skb)
 {
-	__u32 key = EVENT_RATE.frag_tail_key;
 	__u64 before;
 	int i;
 
-	if (!ab_rate_slot_armed_at_zero(key))
+	if (!ab_rate_slot_armed_at_zero(EVENT_RATE_KEY_BLOCKED) ||
+	    !ab_rate_slot_armed_at_zero(EVENT_RATE_KEY_REDIRECT_REBIND) ||
+	    !ab_rate_slot_armed_at_zero(EVENT_RATE_KEY_OVERFLOW) ||
+	    !ab_rate_slot_armed_at_zero(EVENT_RATE_KEY_SYN_REBIND))
 		return 1;
 
 	before = ab_read_stat(BPF_STATS_FRAG_TAIL_PASSED);
@@ -3643,7 +3650,10 @@ int test_ab_frag_tail_passthrough(struct __sk_buff *skb)
 	if (ab_read_stat(BPF_STATS_FRAG_TAIL_PASSED) !=
 	    before + AB_PASSTHROUGH_BURST_PACKETS)
 		return 4;
-	if (!ab_rate_slot_is_untouched(key))
+	if (!ab_rate_slot_is_untouched(EVENT_RATE_KEY_BLOCKED) ||
+	    !ab_rate_slot_is_untouched(EVENT_RATE_KEY_REDIRECT_REBIND) ||
+	    !ab_rate_slot_is_untouched(EVENT_RATE_KEY_OVERFLOW) ||
+	    !ab_rate_slot_is_untouched(EVENT_RATE_KEY_SYN_REBIND))
 		return 5;
 	return 0;
 }

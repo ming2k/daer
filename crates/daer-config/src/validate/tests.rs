@@ -403,20 +403,28 @@ fn a_node_cannot_detour_through_itself() {
 }
 
 #[test]
-fn routing_rule_names_are_unique() {
+fn routing_rule_names_are_optional_and_unique_when_set() {
     let mut config = valid();
     config.routing.rule = vec![
         crate::model::RoutingRule {
-            name: "same".to_owned(),
+            name: None,
             match_expr: crate::expr::parse_match_expr("dport(443)").expect("parses"),
             action: crate::model::OutboundAction::Builtin(crate::model::BuiltinOutbound::Direct),
         },
         crate::model::RoutingRule {
-            name: "same".to_owned(),
+            name: None,
             match_expr: crate::expr::parse_match_expr("dport(80)").expect("parses"),
             action: crate::model::OutboundAction::Builtin(crate::model::BuiltinOutbound::Direct),
         },
     ];
+    normalize(&mut config).expect("multiple unnamed rules are valid");
+
+    config.routing.rule[0].name = Some("   ".to_owned());
+    let empty = normalize(&mut config).expect_err("explicit blank name is rejected");
+    assert_eq!(empty.field, "routing.rule.name");
+
+    config.routing.rule[0].name = Some("same".to_owned());
+    config.routing.rule[1].name = Some("same".to_owned());
     let error = normalize(&mut config).expect_err("duplicate names are ambiguous");
     assert_eq!(error.field, "routing.rule.name");
 }

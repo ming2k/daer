@@ -2651,8 +2651,10 @@ impl fmt::Display for OutboundAction {
 #[cfg_attr(feature = "schema", derive(JsonSchema))]
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
 pub struct RoutingRule {
-    /// Stable identity for diagnostics, logs and tests. Must be unique.
-    pub name: String,
+    /// Optional stable identity for diagnostics, logs and tests. When set, must be non-empty
+    /// and unique across `[[routing.rule]]`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
     /// Predicate conjunction. The action is a separate field, never part of it.
     #[serde(rename = "match")]
     #[cfg_attr(feature = "schema", schemars(with = "String"))]

@@ -119,9 +119,15 @@ fn routing_rules_are_named_tables_with_typed_actions() {
              match = \"domain(a.com) && dport(443)\"\naction = \"proxy\"\n",
     );
     let rule = &parsed.routing.rule[0];
-    assert_eq!(rule.name, "https-proxy");
+    assert_eq!(rule.name.as_deref(), Some("https-proxy"));
     assert_eq!(rule.match_expr.and_functions.len(), 2);
     assert_eq!(rule.action, OutboundAction::Election("proxy".to_owned()));
+
+    let unnamed = config(
+        "[routing]\ndefault = \"direct\"\n\
+         [[routing.rule]]\nmatch = \"dip(192.168.0.0/16)\"\naction = \"direct\"\n",
+    );
+    assert_eq!(unnamed.routing.rule[0].name, None);
 
     let error = toml::from_str::<Config>(
             "[routing]\ndefault = \"direct\"\n\

@@ -28,7 +28,7 @@ static __always_inline bool is_short_lived_udp_traffic(struct tuples_key *key)
 // a host whose uptime is below it, because a seeded past timestamp wraps and
 // udp_conn_state_expired() then treats the entry as live.
 #ifndef UDP_CONN_STATE_TIMEOUT_NS
-#define UDP_CONN_STATE_TIMEOUT_NS 300000000000ULL        // 300-second backstop, aligned with QuicNatTimeout; userspace endpoint teardown is the primary owner
+#define UDP_CONN_STATE_TIMEOUT_NS 300000000000ULL        // 300-second idle expiry backstop
 #endif
 #define UDP_CONN_STATE_UPDATE_INTERVAL_NS 1000000000ULL  // 1 second
 
@@ -138,17 +138,11 @@ __mark_udp_seen(struct tuples_key *key, bool is_wan_ingress_direction,
 	if (unlikely(ret)) {
 		if (status)
 			*status = UDP_CONN_STATE_STATUS_OVERFLOW;
-		/* Map full or other error: the per-packet counter always advances
-		 * (userspace reads it to size the map), while the ringbuf event is
-		 * rate-limited: a full map would otherwise emit one event per
-		 * packet and starve the other event types. */
-		__u32 stats_key = BPF_STATS_UDP_CONN_OVERFLOW;
-		__u64 *overflow_count =
-			bpf_map_lookup_elem(&bpf_stats_map, &stats_key);
-
-		if (overflow_count)
-			__sync_fetch_and_add(overflow_count, 1);
-		if (!blocked_event_rate_limited(EVENT_RATE.overflow_key))
+		/* Map full or other error: the per-packet counter always advances,
+		 * while the ringbuf event is rate-limited so a full map cannot
+		 * starve the other event types. */
+		bump_stat(BPF_STATS_UDP_CONN_OVERFLOW);
+		if (!blocked_event_rate_limited(EVENT_RATE_KEY_OVERFLOW))
 			send_daer_event(DAER_EVENT_UDP_CONN_OVERFLOW, args->pid,
 				       (const char *)args->pname,
 				       (args->flags & CT_ARGS_HAS_PNAME) != 0, 0,
@@ -306,7 +300,7 @@ __mark_tcp_seen(struct tuples_key *key, bool is_wan_ingress_direction,
 			/* Same generation: the flow keeps its routing. */
 			args->flags |= CT_ARGS_REBIND_LOCKED;
 			bump_stat(BPF_STATS_SYN_REBIND_REJECTED);
-			send_anomaly_event(EVENT_RATE.syn_rebind_key,
+			send_anomaly_event(EVENT_RATE_KEY_SYN_REBIND,
 					   DAER_EVENT_SYN_REBIND_REJECTED,
 					   key->l4proto, key);
 		} else {
@@ -320,7 +314,7 @@ __mark_tcp_seen(struct tuples_key *key, bool is_wan_ingress_direction,
 			    state->meta.data.has_routing) {
 				bump_stat(BPF_STATS_REBIND_REROUTED_AFTER_EPOCH_CHANGE);
 				send_anomaly_event(
-					EVENT_RATE.syn_rebind_key,
+					EVENT_RATE_KEY_SYN_REBIND,
 					DAER_EVENT_SYN_REBIND_REROUTED,
 					key->l4proto, key);
 			}
@@ -334,10 +328,8 @@ __mark_tcp_seen(struct tuples_key *key, bool is_wan_ingress_direction,
 
 	if (state) {
 		// Fast path: lazy timestamp update (only if interval > 1 second).
-		// This must happen even for a locked rebind: an entry whose
-		// last_seen_ns stopped advancing would be deleted by the userspace
-		// janitor while the flow is still live, turning the reply path
-		// into a black hole.
+		// Keep advancing last_seen_ns even on a locked rebind so the entry
+		// stays fresh while the flow is live.
 		if (now - state->last_seen_ns > TCP_CONN_STATE_UPDATE_INTERVAL_NS)
 			state->last_seen_ns = now;
 
@@ -399,13 +391,8 @@ __mark_tcp_seen(struct tuples_key *key, bool is_wan_ingress_direction,
 		if (unlikely(ret)) {
 			/* Per-packet counter + rate-limited event; see the UDP
 			 * path above for why the event is throttled. */
-			__u32 stats_key = BPF_STATS_TCP_CONN_OVERFLOW;
-			__u64 *overflow_count =
-				bpf_map_lookup_elem(&bpf_stats_map, &stats_key);
-
-			if (overflow_count)
-				__sync_fetch_and_add(overflow_count, 1);
-			if (!blocked_event_rate_limited(EVENT_RATE.overflow_key))
+			bump_stat(BPF_STATS_TCP_CONN_OVERFLOW);
+			if (!blocked_event_rate_limited(EVENT_RATE_KEY_OVERFLOW))
 				send_daer_event(DAER_EVENT_TCP_CONN_OVERFLOW,
 					       args->pid,
 					       (const char *)args->pname,
@@ -484,8 +471,8 @@ tproxy_lan_egress_refresh(struct tuples *tuples, const struct tcphdr *tcph,
 
 		copy_reversed_tuples(&tuples->five, &reversed_tuples_key);
 		// Reverse-side TCP packets should refresh the forward conn-state and
-		// surface FIN/RST so the lifecycle does not remain ACTIVE until the
-		// janitor backstop expires.
+		// surface FIN/RST so the entry transitions to CLOSING and expires
+		// via TCP_CONN_STATE_CLOSING_TIMEOUT_NS instead of staying ACTIVE.
 		mark_tcp_seen(&reversed_tuples_key, tcph, true,
 			      NULL, NULL, NULL, NULL,
 			      0, NULL, 0, ROUTING_EPOCH_SLOT_UNKNOWN);

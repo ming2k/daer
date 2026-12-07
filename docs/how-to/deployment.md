@@ -63,8 +63,11 @@ scripts/install.sh
 ```
 
 Run it as your normal user. It builds the release binaries and the datapath object, stages
-the install tree as you, then uses `sudo` only to install each staged file, remove the two
-legacy paths and run `systemctl daemon-reload`. `cargo xtask install` remains the single
+the install tree as you, then uses `sudo` only to back up any existing installed files under
+`/var/lib/daer/backups/<timestamp>`, install each staged file, and run
+`systemctl daemon-reload`. To restore the previous installation if an upgrade fails, run
+`scripts/install.sh --rollback` (or `scripts/install.sh --list-backups` to inspect snapshots).
+`cargo xtask install` remains the single
 definition of the
 installed file set; the script invokes it and does not restate the list. Use
 `cargo xtask install --prefix /usr/local` or `--destdir /tmp/pkg` directly for a non-default
@@ -429,8 +432,8 @@ Description=daer transparent proxy daemon
 Documentation=https://github.com/ming2k/daer
 After=network-online.target
 Wants=network-online.target
-# Bound crash loops: give up after 5 restarts within 5 minutes.
-StartLimitIntervalSec=300
+# Bound crash loops: give up after 5 restarts within 60 seconds.
+StartLimitIntervalSec=60
 StartLimitBurst=5
 
 [Service]
@@ -470,9 +473,12 @@ ExecReload=/usr/bin/kill -HUP $MAINPID
 # including after SIGKILL or an aborted panic.
 
 # Restart policy. One second keeps a transient failure from turning into a five-second
-# outage; StartLimit above still stops a genuine crash loop.
+# outage; StartLimit above still stops a genuine crash loop. Exit status 78 (EX_CONFIG)
+# signals a broken or missing configuration file: retrying cannot fix it, so stop
+# immediately instead of burning through StartLimitBurst and locking out `systemctl restart`.
 Restart=on-failure
 RestartSec=1s
+RestartPreventExitStatus=78
 
 # Timeout configuration.
 # Startup includes the daemon's bounded wait for a default route (120s), so systemd's clock

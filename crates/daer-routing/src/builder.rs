@@ -727,7 +727,7 @@ mod tests {
                     election => daer_config::OutboundAction::Election(election.to_owned()),
                 };
                 RoutingRule {
-                    name: format!("r{index}"),
+                    name: Some(format!("r{index}")),
                     match_expr: daer_config::MatchExpr::new(parsed.and_functions),
                     action,
                 }

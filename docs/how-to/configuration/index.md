@@ -1,89 +1,79 @@
 # Configuration Guide
 
-This guide explains how to build a `daer` configuration from modules instead of one giant
-file. It is task-oriented: each page covers one subsystem, shows the smallest useful example,
-and names the constraints the loader enforces.
+This guide introduces `daer` configuration progressively — from a minimal single file you can run
+in minutes, to everyday routing and DNS setups, to advanced protocol layers and multi-file
+layouts.
 
-The authoritative field-by-field contract remains the
-[Configuration Reference](../../reference/configuration.md). This guide is the practical
-counterpart: it explains **why** the tables are split the way they are and **how** to assemble
-them into a working `/etc/daer` tree.
+For the exhaustive, field-by-field schema contract, see the
+[Configuration Reference](../../reference/configuration.md).
 
 ---
 
-## 1. Recommended reading order
+## Level 1: Minimal Working Configuration
 
-| Step | Page | What it decides |
-| :--- | :--- | :--- |
-| 1 | [File Layout and Includes](file-layout.md) | How one configuration becomes a directory of modules. |
-| 2 | [Host and Daemon Settings](host.md) | Interfaces, logging, and TLS defaults. |
-| 3 | [Subscriptions](subscriptions.md) | How a panel link becomes a node pool, and where its cache lives. |
-| 4 | [Nodes](nodes.md) | Inline nodes, common fields, and `direct`'s real role. |
-| 5 | [Node Protocols](node-protocols.md) | The complete TOML shape for every supported protocol. |
-| 6 | [Groups and Elections](groups-and-elections.md) | Candidate pools and the policy that selects one node. |
-| 7 | [Routing](routing.md) | Rules, match grammar, actions, predicates, and the fallback. |
-| 8 | [DNS](dns.md) | Resolver, cache, Fake-IP, and DNS-level policy. |
-| 9 | [Rule Sets](rule-sets.md) | Local and remote `.drb` sets. |
-| 10 | [TLS and Security](tls-and-security.md) | Node TLS, REALITY, certificate pins, `allow-insecure`. |
-| 11 | [Complete Examples](examples.md) | End-to-end configurations to copy and adapt. |
-
----
-
-## 2. The shortest valid configuration
-
-A configuration needs a schema and a routing fallback. It needs a node only if the fallback
-names an election or a proxy pool.
+Start with a single file (`/etc/daer/config.toml`). Every table is optional except `schema`;
+unknown keys fail loudly at load time.
 
 ```toml
 schema = 6
-
 wan-interface = "auto"
 
 [routing]
 default = "direct"
 ```
 
-Validate it without root, without loading the datapath, and without changing the host:
+For a minimal proxy setup (one pool, one election, basic DNS, and common local bypass rules),
+copy the repository's starter file `daer.example.toml` (installed to `/etc/daer/example.toml` by
+release packages).
+
+Validate without root and without touching host networking:
 
 ```bash
-daer check -c config.toml
+daer check -c /etc/daer/config.toml
 ```
 
-`daer check` resolves subscriptions and rule sets, compiles every rule, builds every group
-and election, and validates the datapath object. It exits non-zero on anything `daer run`
-would refuse.
+`daer check` runs the exact same loader as `daer run`: it resolves subscriptions and rule sets,
+compiles every rule, builds every group and election, and exits with status `78` (`EX_CONFIG`)
+on configuration errors.
 
 ---
 
-## 3. Design rules this guide follows
+## Level 2: Everyday Setup
 
-1. **One module, one question.** Global settings do not contain rules; rules do not contain
-   nodes; a node does not carry DNS policy.
-2. **No sentinel strings where a type can decide.** `wan-interface = "auto"` is a keyword,
-   not a list element; `direct` is a verdict, not a node type.
-3. **Layers are tables.** `[node.security]`, `[node.transport]`, `[node.tls]`, `[node.quic]`
-   and `[node.obfs]` exist because they are orthogonal to the protocol's authentication.
-4. **A key that cannot take effect must not exist.** There is no process-wide
-   certificate-verification switch, no `alterId`, and no legacy Shadowsocks cipher.
-5. **Validate after every module.** A broken include is easier to find when it is the only
-   file that changed.
+Read only the pages you need for your deployment:
+
+| Page | When you need it |
+| :--- | :--- |
+| [Subscriptions](subscriptions.md) | Pull nodes from a subscription URL with optional offline cache. |
+| [Groups and Elections](groups-and-elections.md) | Filter candidate pools and choose automatic latency selection or manual pinning. |
+| [Routing](routing.md) | Write `[[routing.rule]]` match expressions, actions, sniffing, and fallback policy. |
+| [Rule Sets](rule-sets.md) | Use compiled `.drb` sets (`geosite` / `geoip` / custom lists) locally or over HTTP. |
+| [DNS](dns.md) | Configure DoH/DoT/TCP/UDP upstreams, DNS routing, caching, and optional Fake-IP. |
+| [File Layout and Includes](file-layout.md) | Split a growing config into `/etc/daer/conf.d/*.toml` modules via `include`. |
 
 ---
 
-## 4. Directory map
+## Level 3: Protocols, Security, and Host Tuning
 
-```text
-/etc/daer/
-├── config.toml                 # schema + include list
-├── conf.d/
-│   ├── 10-host.toml
-│   ├── 20-subscriptions.toml
-│   ├── 30-nodes.toml
-│   ├── 40-groups-elections.toml
-│   ├── 50-rule-sets.toml
-│   ├── 60-routing.toml
-│   └── 70-dns.toml
-└── persist.d/                  # subscription cache, written by daer
-```
+Dive in when declaring nodes manually, tuning TLS/REALITY, or operating a gateway:
 
-The next page explains the merge rules and why the numeric prefixes are only a convention.
+| Page | What it covers |
+| :--- | :--- |
+| [Nodes](nodes.md) | Inline `[[node]]` tables, common fields, detour chains, and why `direct` is not a node. |
+| [Node Protocols](node-protocols.md) | Complete TOML shapes for VLESS, VMess, Trojan, Shadowsocks, Hysteria 2, AnyTLS, SOCKS5. |
+| [TLS and Security](tls-and-security.md) | REALITY, TLS fingerprints, ClientHello fragmentation, certificate pins, `allow-insecure`. |
+| [Host and Daemon Settings](host.md) | `wan-interface`, `lan-interface`, timeouts, keepalive, and logging filters. |
+| [Complete Examples](examples.md) | End-to-end single-file and modular configurations to copy and adapt. |
+
+---
+
+## Core Design Principles
+
+1. **One concern per table.** Global host settings do not contain rules; rules do not contain
+   nodes; nodes do not carry DNS policy.
+2. **Types over magic strings.** `wan-interface = "auto"` is a distinct form, not a list element;
+   `direct` and `block` are built-in routing actions, not pseudo-nodes.
+3. **Orthogonal protocol layers.** `[node.security]`, `[node.transport]`, `[node.tls]`,
+   `[node.quic]`, and `[node.obfs]` are separate tables rather than flat flag soup.
+4. **Zero unwired keys.** Every accepted key has a live consumer; unknown or obsolete keys are
+   rejected at load time.

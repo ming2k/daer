@@ -448,3 +448,146 @@ fn a_dry_run_reports_a_partitioned_policy_as_partitioned() {
         "a partitioned policy is not a full deferral; log:\n{log}"
     );
 }
+
+/// Configuration syntax and validation errors must exit with `EX_CONFIG` (78) so
+/// systemd's `RestartPreventExitStatus=78` stops immediately instead of crash-looping.
+///
+/// Negative control: a missing datapath object is a runtime/deployment failure, not a
+/// broken config file, so it must exit with status 1 rather than 78.
+#[test]
+fn configuration_errors_exit_with_ex_config_78() {
+    let dir = Scratch::new("ex-config");
+
+    let syntax_err = dir.join("syntax.toml");
+    std::fs::write(&syntax_err, "schema = 6\n[routing]\ndefault = \"direct\n")
+        .expect("writes broken toml");
+    let out = daer()
+        .args(["run", "--dry-run", "--config"])
+        .arg(&syntax_err)
+        .output()
+        .expect("runs daer on broken toml");
+    assert_eq!(
+        out.status.code(),
+        Some(78),
+        "syntax error must exit 78 (EX_CONFIG); stderr:\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    let semantic_err = dir.join("semantic.toml");
+    std::fs::write(
+        &semantic_err,
+        "schema = 6\n[routing]\ndefault = \"nonexistent-election\"\n",
+    )
+    .expect("writes invalid config");
+    let out = daer()
+        .args(["check", "--config"])
+        .arg(&semantic_err)
+        .output()
+        .expect("runs daer check on invalid config");
+    assert_eq!(
+        out.status.code(),
+        Some(78),
+        "semantic config error must exit 78 (EX_CONFIG); stderr:\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    let routing_err = dir.join("routing-err.toml");
+    std::fs::write(
+        &routing_err,
+        "schema = 6\n[routing]\ndefault = \"direct\"\n\
+         [[routing.rule]]\nmatch = \"rule-set(nonexistent)\"\naction = \"direct\"\n",
+    )
+    .expect("writes unknown rule-set config");
+    let out = daer()
+        .args(["check", "--config"])
+        .arg(&routing_err)
+        .output()
+        .expect("runs daer check on unknown rule-set");
+    assert_eq!(
+        out.status.code(),
+        Some(78),
+        "unknown rule-set (RoutingError) must exit 78 (EX_CONFIG); stderr:\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    let bad_log = dir.join("bad-log.toml");
+    std::fs::write(
+        &bad_log,
+        "schema = 6\nlog-level = \"daer=[unclosed\"\n[routing]\ndefault = \"direct\"\n",
+    )
+    .expect("writes invalid log-level config");
+    // `RUST_LOG` deliberately outranks `log-level` (that is the documented escape hatch for a
+    // one-off investigation), and `set_log_filter` returns early when it is set. Inheriting the
+    // developer's environment would skip the very path under test and make this assertion
+    // report success for the wrong reason.
+    let out = daer()
+        .args(["run", "--dry-run", "--config"])
+        .arg(&bad_log)
+        .env_remove("RUST_LOG")
+        .output()
+        .expect("runs daer run --dry-run on invalid log-level");
+    assert_eq!(
+        out.status.code(),
+        Some(78),
+        "invalid log-level must exit 78 (EX_CONFIG); stderr:\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    // Negative control: valid config + missing eBPF object is not EX_CONFIG.
+    let (_valid_dir, valid_cfg) = config("ex-config-neg");
+    let out = daer()
+        .args(["check", "--config"])
+        .arg(&valid_cfg)
+        .args(["--object", "/nonexistent/daer-datapath.bpf.o"])
+        .output()
+        .expect("runs daer check with missing object");
+    assert_eq!(
+        out.status.code(),
+        Some(1),
+        "non-config failure must exit 1, not 78; stderr:\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+/// Unnamed `[[routing.rule]]` entries must route cleanly and render with their rule index
+/// (`rule #0: ...`) in human output and `"name": null` in JSON output.
+#[test]
+fn unnamed_routing_rule_renders_cleanly_in_route_human_and_json() {
+    let dir = Scratch::new("unnamed-rule");
+    let cfg = dir.join("config.toml");
+    std::fs::write(
+        &cfg,
+        "schema = 6\n[routing]\ndefault = \"block\"\n\
+         [[routing.rule]]\nmatch = \"dip(192.168.0.0/16)\"\naction = \"direct\"\n",
+    )
+    .expect("writes config");
+
+    let human = daer()
+        .args(["route", "-c"])
+        .arg(&cfg)
+        .arg("192.168.1.1:443")
+        .output()
+        .expect("runs daer route");
+    assert!(
+        human.status.success(),
+        "unnamed rule must route; stderr:\n{}",
+        String::from_utf8_lossy(&human.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&human.stdout);
+    assert!(
+        stdout.contains("decided by : rule #0:"),
+        "unnamed rule must render with rule index; stdout:\n{stdout}"
+    );
+
+    let json_out = daer()
+        .args(["route", "--json", "-c"])
+        .arg(&cfg)
+        .arg("192.168.1.1:443")
+        .output()
+        .expect("runs daer route --json");
+    assert!(json_out.status.success());
+    let doc: serde_json::Value =
+        serde_json::from_slice(&json_out.stdout).expect("valid json output");
+    assert_eq!(doc["rule"]["index"], 0);
+    assert!(doc["rule"]["name"].is_null());
+}

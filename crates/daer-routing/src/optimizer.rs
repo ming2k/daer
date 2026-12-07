@@ -90,7 +90,7 @@ mod tests {
 
     fn rule(name: &str, expr: &str, action: OutboundAction) -> RoutingRule {
         RoutingRule {
-            name: name.to_owned(),
+            name: Some(name.to_owned()),
             match_expr: daer_config::parse_match_expr(expr).expect("parses"),
             action,
         }
@@ -107,7 +107,7 @@ mod tests {
             rule("a", "domain(c.com)", direct()),
         ];
         let rules = SortFunctionsOptimizer.optimize(rules).unwrap();
-        assert_eq!(rules[0].name, "b");
+        assert_eq!(rules[0].name.as_deref(), Some("b"));
         assert_eq!(rules[0].match_expr.and_functions[0].name, "domain");
         assert_eq!(rules[0].match_expr.and_functions[1].name, "dport");
         let values: Vec<&str> = rules[0].match_expr.and_functions[0]
@@ -116,7 +116,7 @@ mod tests {
             .filter_map(|param| param.as_literal())
             .collect();
         assert_eq!(values, ["a.com", "b.com"]);
-        assert_eq!(rules[1].name, "a");
+        assert_eq!(rules[1].name.as_deref(), Some("a"));
     }
 
     #[test]
@@ -127,8 +127,8 @@ mod tests {
         ];
         let rules = SortFunctionsOptimizer.optimize(rules).unwrap();
         assert_eq!(rules.len(), 2);
-        assert_eq!(rules[0].name, "a");
-        assert_eq!(rules[1].name, "b");
+        assert_eq!(rules[0].name.as_deref(), Some("a"));
+        assert_eq!(rules[1].name.as_deref(), Some("b"));
     }
 
     #[test]

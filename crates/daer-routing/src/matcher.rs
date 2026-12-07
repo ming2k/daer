@@ -244,7 +244,7 @@ mod tests {
             // match sets than rules — the whole point of the assertion below.
             let rules = vec![
                 daer_config::RoutingRule {
-                    name: "http".to_owned(),
+                    name: Some("http".to_owned()),
                     match_expr: daer_config::parse_match_expr("dport(80) && l4proto(tcp)")
                         .expect("parses"),
                     action: daer_config::OutboundAction::Builtin(
@@ -252,7 +252,7 @@ mod tests {
                     ),
                 },
                 daer_config::RoutingRule {
-                    name: "https".to_owned(),
+                    name: Some("https".to_owned()),
                     match_expr: daer_config::parse_match_expr("dport(443)").expect("parses"),
                     action: daer_config::OutboundAction::Builtin(
                         daer_config::BuiltinOutbound::Block,
@@ -430,7 +430,7 @@ mod tests {
             let mut builder = crate::builder::RulesBuilder::new(&mut sink);
             let rules = vec![
                 daer_config::RoutingRule {
-                    name: "one".to_owned(),
+                    name: Some("one".to_owned()),
                     match_expr: daer_config::parse_match_expr(
                         "dport(1) && l4proto(tcp) && dscp(0)",
                     )
@@ -440,14 +440,14 @@ mod tests {
                     ),
                 },
                 daer_config::RoutingRule {
-                    name: "two-three".to_owned(),
+                    name: Some("two-three".to_owned()),
                     match_expr: daer_config::parse_match_expr("dport(2, 3)").expect("parses"),
                     action: daer_config::OutboundAction::Builtin(
                         daer_config::BuiltinOutbound::Direct,
                     ),
                 },
                 daer_config::RoutingRule {
-                    name: "four".to_owned(),
+                    name: Some("four".to_owned()),
                     match_expr: daer_config::parse_match_expr("dport(4)").expect("parses"),
                     action: daer_config::OutboundAction::Election("proxy".to_owned()),
                 },

@@ -1,6 +1,7 @@
 # Configuration Reference
 
-For a task-oriented guide that assembles these tables into a modular `/etc/daer` tree, see the
+For a progressive, task-oriented guide (from minimal single-file config to protocols, routing,
+DNS, and modular `/etc/daer` layouts), see the
 [Configuration Guide](../how-to/configuration/index.md).
 
 `daer` uses strictly-typed TOML with `schema = 6`. Unknown keys are rejected with descriptive
@@ -432,20 +433,19 @@ Defines an ordered list of routing rules and the default action.
 | `rule` | array of tables | `[]` | Ordered `[[routing.rule]]` entries; the first match wins. |
 | `default` | action | `"direct"` | `"direct"`, `"block"`, or a declared election name when no rule matches. |
 
-Each `[[routing.rule]]` has exactly:
+Each `[[routing.rule]]` accepts:
 
 | Key | Type | Description |
 | :--- | :--- | :--- |
-| `name` | string | Required, unique stable identity used by diagnostics and tests. |
-| `match` | string | Predicate conjunction; no `->` and no action. |
-| `action` | action | `"direct"`, `"block"`, or a declared election name. |
+| `match` | string | Required. Predicate conjunction; no `->` and no action. |
+| `action` | action | Required. `"direct"`, `"block"`, or a declared election name. |
+| `name` | string | Optional. Stable identity used by diagnostics and tests; when set, must be non-empty and unique. |
 
 ```toml
 [routing]
 default = "proxy"
 
 [[routing.rule]]
-name = "ads"
 match = "rule-set(ads)"
 action = "block"
 
@@ -471,9 +471,9 @@ action = "proxy"
 
 ### Rule Names
 
-`name` is required and unique. It is the identity used by `daer route --why`, logs and tests.
-Rule order is array order; there is no priority field. An empty match or duplicate name is a load
-error.
+`name` is optional. When provided, it must be non-empty and unique; `daer route --why` and logs
+display it alongside the rule expression. Rule order is array order; there is no priority field.
+An empty match, an explicit blank name, or a duplicate name is a load error.
 
 ### Rule Grammar
 

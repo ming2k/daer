@@ -182,8 +182,7 @@ report_parse_passthrough(int ret)
 		 * steadily fragmenting path logged one line per second
 		 * forever, while the tuple it carried said nothing the
 		 * operator could act on. Userspace reports the counter's
-		 * interval delta instead (see reportDatapathPassthroughSummary
-		 * in control/control_plane.go). */
+		 * interval delta instead (via `daer-ebpf::telemetry`). */
 		bump_stat(BPF_STATS_FRAG_TAIL_PASSED);
 	} else if (ret == PARSE_UNSUPPORTED_L4) {
 		bump_stat(BPF_STATS_PARSE_UNSUPPORTED_L4);

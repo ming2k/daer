@@ -29,14 +29,16 @@ impl NormalizedProgram {
     ) -> Result<Self, RoutingError> {
         let mut names = HashSet::with_capacity(rules.len());
         for rule in rules {
-            let name = rule.name.trim();
-            if name.is_empty() {
-                return Err(RoutingError::new("a routing rule has an empty name"));
-            }
-            if !names.insert(name) {
-                return Err(RoutingError::new(format!(
-                    "duplicate routing rule name {name:?}"
-                )));
+            if let Some(raw) = rule.name.as_deref() {
+                let name = raw.trim();
+                if name.is_empty() {
+                    return Err(RoutingError::new("a routing rule has an empty name"));
+                }
+                if !names.insert(name) {
+                    return Err(RoutingError::new(format!(
+                        "duplicate routing rule name {name:?}"
+                    )));
+                }
             }
         }
         let rules = apply_optimizers(rules, optimizers)?;
@@ -63,7 +65,7 @@ mod tests {
 
     fn rule(name: &str, expr: &str, action: OutboundAction) -> RoutingRule {
         RoutingRule {
-            name: name.to_owned(),
+            name: Some(name.to_owned()),
             match_expr: daer_config::parse_match_expr(expr).expect("parses"),
             action,
         }

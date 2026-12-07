@@ -667,8 +667,50 @@ fn main() -> ExitCode {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {
             eprintln!("{err:#}");
-            ExitCode::FAILURE
+            exit_code_for_error(&err)
         }
+    }
+}
+
+/// BSD `sysexits.h` `EX_CONFIG`: the configuration file is missing, syntactically invalid,
+/// or fails schema/semantic validation.
+///
+/// The shipped systemd unit lists this code in `RestartPreventExitStatus=78`, so a typo in
+/// `/etc/daer/config.toml` stops immediately instead of crash-looping through
+/// `StartLimitBurst` and locking out `systemctl restart`.
+const EX_CONFIG: u8 = 78;
+
+/// Returned when no default configuration file exists under [`DEFAULT_CONFIG_DIR`].
+#[derive(Debug)]
+struct MissingConfigError;
+
+impl std::fmt::Display for MissingConfigError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "no configuration found in {DEFAULT_CONFIG_DIR} (tried {}); pass --config",
+            DEFAULT_CONFIG_NAMES.join(", ")
+        )
+    }
+}
+
+impl std::error::Error for MissingConfigError {}
+
+/// Maps configuration errors to [`EX_CONFIG`] (`78`) and everything else to [`ExitCode::FAILURE`].
+///
+/// Transient failures (network fetches for subscriptions/rule-sets, runtime I/O, kernel
+/// errors) stay on exit code `1` so systemd's `Restart=on-failure` can retry them.
+fn exit_code_for_error(err: &anyhow::Error) -> ExitCode {
+    let is_config_error = err.chain().any(|cause| {
+        cause.is::<daer_config::toml_config::LoadError>()
+            || cause.is::<daer_config::ConfigError>()
+            || cause.is::<daer_routing::RoutingError>()
+            || cause.is::<MissingConfigError>()
+    });
+    if is_config_error {
+        ExitCode::from(EX_CONFIG)
+    } else {
+        ExitCode::FAILURE
     }
 }
 
@@ -824,10 +866,7 @@ pub(crate) fn resolve_config(explicit: Option<PathBuf>) -> anyhow::Result<PathBu
             return Ok(candidate);
         }
     }
-    anyhow::bail!(
-        "no configuration found in {DEFAULT_CONFIG_DIR} (tried {}); pass --config",
-        DEFAULT_CONFIG_NAMES.join(", ")
-    )
+    Err(MissingConfigError.into())
 }
 
 struct RouteFlow {
@@ -1136,11 +1175,17 @@ async fn validate_config(path: &Path) -> anyhow::Result<ValidationReport> {
     // between the gate and the daemon.
     let loaded = daer_control::load_resolved(path).await?;
     // `daer check` is the deployment gate. A filter directive that the daemon would reject
-    // at startup must fail here, where the operator is looking, not after a restart.
+    // at startup must fail here, where the operator is looking, not after a restart. The
+    // failure is a `ConfigError` so `check` and `run` agree on exit status 78 (`EX_CONFIG`);
+    // a gate that reports a broken configuration as a transient runtime failure would send
+    // systemd down the `Restart=on-failure` path it is supposed to avoid.
     tracing_subscriber::EnvFilter::try_new(&loaded.config.log_level).map_err(|error| {
-        anyhow::anyhow!(
-            "log-level {:?} is not a tracing filter: {error}",
-            loaded.config.log_level
+        daer_config::ConfigError::new(
+            "log-level",
+            format!(
+                "log-level {:?} is not a tracing filter: {error}",
+                loaded.config.log_level
+            ),
         )
     })?;
     let mut warnings = loaded.warnings;

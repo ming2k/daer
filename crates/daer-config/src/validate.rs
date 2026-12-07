@@ -22,7 +22,9 @@ pub struct ConfigError {
 }
 
 impl ConfigError {
-    pub(crate) fn new(field: &'static str, message: impl Into<String>) -> Self {
+    /// Creates a semantic configuration error attributed to `field`.
+    #[must_use]
+    pub fn new(field: &'static str, message: impl Into<String>) -> Self {
         Self {
             field,
             message: message.into(),
@@ -459,24 +461,32 @@ fn check_routing(config: &Config) -> Result<(), ConfigError> {
     check_sniff_shape(config, has_explicit_domain_rule)?;
 
     for (index, rule) in config.routing.rule.iter().enumerate() {
-        let name = rule.name.trim();
-        if name.is_empty() {
-            return Err(ConfigError::new(
-                "routing.rule.name",
-                format!("rule {index} has an empty name; every rule needs an identity"),
-            ));
-        }
-        if !names.insert(name) {
-            return Err(ConfigError::new(
-                "routing.rule.name",
-                format!("duplicate routing rule name {name:?}"),
-            ));
-        }
+        let label = match rule.name.as_deref() {
+            Some(raw) => {
+                let name = raw.trim();
+                if name.is_empty() {
+                    return Err(ConfigError::new(
+                        "routing.rule.name",
+                        format!(
+                            "rule {index} has an empty name; omit `name` or provide a non-empty identity"
+                        ),
+                    ));
+                }
+                if !names.insert(name) {
+                    return Err(ConfigError::new(
+                        "routing.rule.name",
+                        format!("duplicate routing rule name {name:?}"),
+                    ));
+                }
+                format!("{name:?}")
+            }
+            None => format!("#{index}"),
+        };
 
         if rule.match_expr.and_functions.is_empty() {
             return Err(ConfigError::new(
                 "routing.rule.match",
-                format!("rule {name:?} has an empty match expression"),
+                format!("rule {label} has an empty match expression"),
             ));
         }
 

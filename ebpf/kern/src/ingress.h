@@ -136,17 +136,15 @@ tproxy_lan_ingress_role(struct __sk_buff *skb, __u32 link_h_len,
 		 * pre-existing TCP flow does after a restart, and it silently
 		 * bypasses routing today: a steady state must not log one line
 		 * per second, so the counter is the per-packet record and
-		 * userspace reports its interval delta
-		 * (reportDatapathPassthroughSummary in control/control_plane.go).
+		 * userspace reports its interval delta via `daer-ebpf::telemetry`.
 		 */
 		if (!tcp_state) {
 			bump_stat(BPF_STATS_STATELESS_TCP_PASSTHROUGH);
 			return DAER_TC_PASS;
 		}
 
-		/* Compatibility restore for 030902f behavior and align with WAN
-		 * non-SYN session handling: reuse cached routing result for
-		 * established TCP packets.
+		/* Reuse cached routing result for established TCP packets,
+		 * matching WAN non-SYN session handling.
 		 */
 		if (!tcp_state->meta.data.has_routing) {
 			/* No cache: keep historical direct-pass semantics (e.g.

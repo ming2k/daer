@@ -47,9 +47,8 @@ The release build is deliberately stripped and `panic = "abort"`. The forensic b
 line tables and unwinding so the panic hook and the RAII cleanup paths can produce evidence;
 use it only to explain a failure, never as the artifact you deploy.
 
-`cargo xtask ebpf` compiles against `ebpf/kern/headers/vmlinux.h`, which **is** vendored — one
-snapshot per architecture (`vmlinux-arm64.h`, `vmlinux-riscv.h`, …), written by `bpftool` on a
-kernel of that architecture. A snapshot is a fixture, not a promise: the datapath sets
+`cargo xtask ebpf` compiles against `ebpf/kern/headers/vmlinux.h`, a vendored `bpftool` BTF
+snapshot. A snapshot is a fixture, not a promise: the datapath sets
 `BPF_NO_PRESERVE_ACCESS_INDEX`, so the struct offsets it reads are the snapshot's offsets, and a
 kernel whose layout differs will refuse the object in the verifier. Rebuild the header where the
 object will run when that happens:
@@ -84,9 +83,9 @@ sudo ./target/release/daer check -c daer.example.toml     # unprivileged: does i
 sudo ./target/release/daer run   -c config.toml --object target/ebpf/datapath.bpf.o
 ```
 
-`daer.example.toml` is the annotated reference and the fixture the schema tests read; it fetches
-its rule providers, so a `check` against it needs network access. For an offline run, or for a
-minimal config, use the shape in [Getting Started](../tutorials/getting-started.md#3-create-a-minimal-configuration).
+`daer.example.toml` is the minimal starter configuration and validates offline with no network
+access. For progressive recipes covering subscriptions, rule sets, Fake-IP, and protocols, see
+the [Configuration Guide](../how-to/configuration/index.md).
 
 To ask what the daemon *would* do without touching the box, add `--dry-run`:
 

@@ -31,13 +31,7 @@ fn check_accepts_the_host_gate_flag() {
 /// the wrong reason — the file lives in the repository and in the docs.
 const EXAMPLE_TOML: &str = include_str!("../../../daer.example.toml");
 
-/// Rewrites the example's three HTTP providers into local file providers backed by
-/// fixtures, so the shipped *rules* and schema are validated without a network.
-///
-/// A test that reached `cdn.jsdelivr.net` would fail on a runner without egress and pass
-/// on one with it, which is a gate whose result depends on the machine. The provider
-/// declarations themselves are covered by `rule_provider_integration_with_routing_and_explain`
-/// and by `daer_control::rule_provider`'s own tests.
+/// Validates the shipped minimal starter configuration (`daer.example.toml`) offline.
 #[test]
 fn the_reference_example_validates() {
     let dir = Scratch::new("example");
