@@ -81,7 +81,7 @@ hmac = "0.12"
 md-5 = "0.10"
 sha1 = "0.10"
 zeroize = "1.8"
-x25519-dalek = { version = "2.0", features = ["static_secrets"] }
+x25519-dalek = { version = "3.0", features = ["static_secrets"] }
 arc-swap = "1.9"
 aya = "0.14"
 clap = { version = "4.5", features = ["derive"] }

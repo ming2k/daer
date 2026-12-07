@@ -222,7 +222,7 @@ const TEST_MAX_MATCH_SET_LEN: u32 = 5;
 /// Clears the routing tables between cases, so a previous case's slots cannot make a
 /// later one pass.
 fn reset_routing(ebpf: &mut Ebpf) -> Result<(), String> {
-    use aya::maps::{Array, HashMap};
+    use aya::maps::Array;
     let meta = ebpf
         .map_mut(daer_ebpf::names::map::ROUTING_META)
         .ok_or("missing routing_meta_map")?;
@@ -233,14 +233,16 @@ fn reset_routing(ebpf: &mut Ebpf) -> Result<(), String> {
     let routing = ebpf
         .map_mut(daer_ebpf::names::map::ROUTING)
         .ok_or("missing routing_map")?;
-    // `MATCH_SET_SIZE` is a compile-time constant, so the value is a fixed-size array
-    // rather than a `Vec`: aya's map values must be `Pod`.
-    let mut routing: HashMap<_, u32, [u8; daer_ebpf::abi::MATCH_SET_SIZE]> =
-        HashMap::try_from(routing).map_err(|e| e.to_string())?;
+    // `routing_map` is a `BPF_MAP_TYPE_ARRAY` in `ebpf/kern/src/state.h`, so it is addressed by
+    // `Array`, not `HashMap`: a `HashMap` conversion is rejected with `invalid map type 2`
+    // (2 == `BPF_MAP_TYPE_ARRAY`) before a single case runs. `MATCH_SET_SIZE` is a
+    // compile-time constant, so the value is a fixed-size array rather than a `Vec` — aya's
+    // map values must be `Pod`.
+    let mut routing: Array<_, [u8; daer_ebpf::abi::MATCH_SET_SIZE]> =
+        Array::try_from(routing).map_err(|e| e.to_string())?;
     for slot in 0..TEST_MAX_MATCH_SET_LEN {
-        // `UpdateAny`-equivalent: insert or overwrite.
         routing
-            .insert(slot, [0u8; daer_ebpf::abi::MATCH_SET_SIZE], 0)
+            .set(slot, [0u8; daer_ebpf::abi::MATCH_SET_SIZE], 0)
             .map_err(|e| e.to_string())?;
     }
     Ok(())

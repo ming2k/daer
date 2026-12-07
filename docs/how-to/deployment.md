@@ -405,8 +405,9 @@ Every hook has an `_l2` and an `_l3` variant, and exactly **one** is attached pe
 
 Attaching both is not belt-and-braces: the wrong variant reads the first bytes of the IP header
 as a MAC address (or skips 14 bytes into the IP header) and misclassifies every packet on that
-interface. `daer run` reads `/sys/class/net/<if>/type` and refuses an interface whose type has
-no parser, rather than guessing.
+interface. `daer run` asks the kernel for the type with `SIOCGIFHWADDR` — which, unlike
+`/sys/class/net/<if>/type`, resolves the device in the calling network namespace — and refuses
+an interface whose type has no parser, rather than guessing.
 
 `lan` and `wan` are not the same attachment:
 

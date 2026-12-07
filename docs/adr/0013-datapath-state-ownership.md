@@ -78,10 +78,13 @@ forwarded nothing (or the wrong thing).
    not create.
 
 2. **The link-layer variant is chosen from the interface's `ARPHRD` type, never both.** A
-   `LinkKind` is read from `/sys/class/net/<if>/type`; Ethernet gets `_l2`, an L3 device gets
-   `_l3`, and a device whose type has no parser stops the run with a message naming the
-   interface. Guessing is worse than refusing: a wrong guess misparses every packet on that
-   interface, silently.
+   `LinkKind` is read with `SIOCGIFHWADDR`, which resolves the device in the *calling* network
+   namespace; Ethernet gets `_l2`, an L3 device gets `_l3`, and a device whose type has no
+   parser stops the run with a message naming the interface. Guessing is worse than refusing: a
+   wrong guess misparses every packet on that interface, silently. Reading
+   `/sys/class/net/<if>/type` instead is wrong here: sysfs shows the initial namespace's
+   devices, so a thread that entered a private netns with `setns(2)` cannot see a veth created
+   there (this is what made the DHCP fixture's `dw*` device unreadable and refused the attach).
 
 3. **A hook is attached to the interface whose role it implements.** `lan` devices get
    `lan_ingress`/`lan_egress`; `wan` devices get `wan_ingress`/`wan_egress`. A device cannot

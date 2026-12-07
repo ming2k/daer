@@ -79,18 +79,52 @@ impl Security {
     }
 
     /// Resolves the configuration's `auto` the way the reference does: AES-GCM when the CPU
-    /// has AES-NI, ChaCha20-Poly1305 otherwise.
+    /// has a hardware AES unit, ChaCha20-Poly1305 otherwise.
     ///
     /// The choice is not cosmetic. A node is configured with a specific `scy`
     /// (`auto`, `aes-128-gcm`, `chacha20-poly1305`) and refuses a body it cannot decrypt, so
     /// `auto` must pick what the *reference client* would pick on the same machine — which is
     /// what makes an `auto` node work without further configuration.
+    ///
+    /// The detection is per-architecture on purpose: `is_x86_feature_detected!` only exists on
+    /// x86, and calling it unconditionally made every non-x86 build (`aarch64`, the release
+    /// runner for ARM devices) fail to compile instead of falling back to ChaCha20.
     #[must_use]
     pub fn auto() -> Self {
-        if std::arch::is_x86_feature_detected!("aes") {
+        if Self::cpu_has_hardware_aes() {
             Self::Aes128Gcm
         } else {
             Self::Chacha20Poly1305
+        }
+    }
+
+    /// Whether this CPU has the hardware AES unit `Aes128Gcm` needs to be the fast choice.
+    ///
+    /// The predicate mirrors the reference's `HasAESGCMHardwareSupport`
+    /// (`common/protocol/headers.go`), because `auto` has to agree with what the *node*
+    /// resolves: `hasGCMAsmAMD64` needs AES, PCLMULQDQ, SSE4.1 and SSSE3 together, and
+    /// `hasGCMAsmARM64` needs AES **and** PMULL. Testing AES alone on ARM would pick AES-GCM on
+    /// a core whose GHASH runs in software — the exact choice the reference avoids.
+    ///
+    /// Every other architecture answers `false`: ChaCha20-Poly1305 is the reference's fallback
+    /// there too.
+    #[must_use]
+    fn cpu_has_hardware_aes() -> bool {
+        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+        {
+            std::arch::is_x86_feature_detected!("aes")
+                && std::arch::is_x86_feature_detected!("pclmulqdq")
+                && std::arch::is_x86_feature_detected!("sse4.1")
+                && std::arch::is_x86_feature_detected!("ssse3")
+        }
+        #[cfg(target_arch = "aarch64")]
+        {
+            std::arch::is_aarch64_feature_detected!("aes")
+                && std::arch::is_aarch64_feature_detected!("pmull")
+        }
+        #[cfg(not(any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64")))]
+        {
+            false
         }
     }
 

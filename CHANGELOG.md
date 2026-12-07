@@ -5,6 +5,33 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- **The aarch64 release build compiles.** `Security::auto()` called
+  `std::arch::is_x86_feature_detected!` unconditionally, and that macro is a compile error on
+  every other target: the `aarch64` build job died in `cargo xtask preflight` before a single
+  binary was produced, so no ARM release could be published. Detection is now per-architecture
+  and mirrors the reference's `HasAESGCMHardwareSupport` — AES **and** PMULL on ARM64, AES,
+  PCLMULQDQ, SSE4.1 and SSSE3 on x86 — with ChaCha20-Poly1305 as the answer everywhere else.
+- **The kernel datapath gate runs its cases again.** `reset_routing` converted `routing_map`
+  with `HashMap::try_from`, but the map is a `BPF_MAP_TYPE_ARRAY`; `aya` rejected the view with
+  `invalid map type 2` before the first case ran and all 57 cases reported that same line. The
+  harness addresses it with `Array`, and `flow_state_maps_use_lru_eviction`'s neighbour
+  `the_routing_tables_are_arrays_the_harness_can_address` pins the map type from the compiled
+  object, so the mistake is caught by an unprivileged job.
+- **The link-layer variant is read namespace-aware.** `LinkKind::of` parsed
+  `/sys/class/net/<if>/type`, which reports the *initial* network namespace's devices: the
+  DHCP fixture's veth (`dw*`) exists only inside the daemon's private netns, so the read failed
+  with `ENOENT` and the daemon refused to attach — the `e2e-ingress` gate failed on its own
+  skip detector. The type now comes from `SIOCGIFHWADDR` on an `AF_INET` socket, which resolves
+  the device in the calling namespace, and three tests cover the loopback/absent/overlong cases.
+- **The supply-chain gate passes.** `cargo deny check` failed on four advisories. `serde_json`
+  is bumped to `1.0.157` (RUSTSEC-2026-0649, RUSTSEC-2026-0650), `pin-project-lite` to `0.2.19`
+  (yanked `0.2.17`), and `x25519-dalek` to `3.0` — the only release on `curve25519-dalek`
+  `5.1.0`, which is the patched line for RUSTSEC-2026-0620.
+
 ## [0.1.6] - 2026-12-07
 
 ### Added

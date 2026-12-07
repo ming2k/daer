@@ -91,6 +91,42 @@ fn the_listener_map_is_a_sockmap_with_fd_sized_values() {
     );
 }
 
+/// The routing tables are ARRAYs, and the privileged harness must address them that way.
+///
+/// The falsifier for the `invalid map type 2` failure in the kernel-datapath job: the harness
+/// converted `routing_map` with `HashMap::try_from`, `aya` rejected it before any case ran, and
+/// all 57 cases reported the same error. A `HashMap` view of an ARRAY cannot work (the kernel
+/// would return `EINVAL` for a key above `max_entries`, and the keys are dense), so the type is
+/// pinned here where the check needs no `CAP_BPF` and fails fast.
+#[test]
+fn the_routing_tables_are_arrays_the_harness_can_address() {
+    let Some(object) = parsed_object() else {
+        eprintln!("skipping: run `cargo xtask ebpf` to build target/ebpf/datapath.bpf.o");
+        return;
+    };
+    for name in [
+        daer_ebpf::names::map::ROUTING,
+        daer_ebpf::names::map::ROUTING_META,
+        daer_ebpf::names::map::ACTIVE_ROUTING_EPOCH,
+    ] {
+        let map = &object.maps[name];
+        assert_eq!(
+            map.map_type(),
+            aya_obj::generated::bpf_map_type::BPF_MAP_TYPE_ARRAY as u32,
+            "{name} must stay BPF_MAP_TYPE_ARRAY; the control plane and the datapath both \
+             index it densely by `slot * MAX_MATCH_SET_LEN + index`"
+        );
+        assert_eq!(map.key_size(), 4, "{name} is keyed by a u32 slot/index");
+    }
+    // The value width the harness spells as `[u8; MATCH_SET_SIZE]`: if the C struct grows, the
+    // privileged test would otherwise fail with an `InvalidValueSize` that names no cause.
+    assert_eq!(
+        object.maps[daer_ebpf::names::map::ROUTING].value_size(),
+        u32::try_from(daer_ebpf::abi::MATCH_SET_SIZE).expect("a match set fits a map value"),
+        "routing_map values must stay MATCH_SET_SIZE bytes"
+    );
+}
+
 #[test]
 fn flow_state_maps_use_lru_eviction() {
     // Regression test for routing_handoff_map exhaustion (ENOBUFS on UDP :53 after long

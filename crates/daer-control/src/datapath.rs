@@ -41,7 +41,8 @@
 //! Ethernet header, and an `_l3` one that starts at the IP header. Attaching both to one
 //! interface is not "belt and braces": the wrong variant reads the first bytes of the IP
 //! header as a MAC address (or vice versa) and misclassifies every packet. [`LinkKind`] is
-//! read from `/sys/class/net/<if>/type` and picks exactly one.
+//! read from the kernel with `SIOCGIFHWADDR`, which — unlike `/sys/class/net/<if>/type` —
+//! answers for the *calling* network namespace and picks exactly one variant.
 
 use std::path::Path;
 use std::process::Command;
@@ -96,20 +97,15 @@ pub enum LinkKind {
 }
 
 impl LinkKind {
-    /// Reads the link kind of `interface` from `/sys/class/net`.
+    /// Reads the link kind of `interface` from the kernel, in the calling network namespace.
     ///
     /// # Errors
     ///
     /// Returns [`DatapathError::Device`] when the interface does not exist or reports a
     /// hardware type the datapath has no parser for.
     pub fn of(interface: &str) -> Result<Self, DatapathError> {
-        let path = format!("/sys/class/net/{interface}/type");
-        let text = std::fs::read_to_string(&path)
-            .map_err(|error| DatapathError::Device(format!("cannot read {path}: {error}")))?;
-        let raw: u32 = text.trim().parse().map_err(|_| {
-            DatapathError::Device(format!("{path} is not an ARPHRD type: {}", text.trim()))
-        })?;
-        Self::from_arphrd(interface, raw)
+        let arphrd = arphrd_type(interface)?;
+        Self::from_arphrd(interface, arphrd)
     }
 
     /// Maps an `ARPHRD_*` value, naming the interface when it is unsupported.
@@ -142,6 +138,90 @@ impl LinkKind {
             Self::RawIp => l3,
         }
     }
+}
+
+/// The `ARPHRD_*` hardware type of `interface`, resolved in the calling network namespace.
+///
+/// # Why not `/sys/class/net/<if>/type`
+///
+/// `/sys/class/net` is the *initial* network namespace's view on the kernels daer runs on: a
+/// thread that entered a private netns with `setns(2)` still lists the host's devices there.
+/// `daer run` enters its private ingress namespace while it is preparing the datapath, and a
+/// veth created inside that namespace (`dw*` in the DHCP fixture) then has no sysfs entry at
+/// all — the read fails with `ENOENT` and the daemon refuses to attach. `SIOCGIFHWADDR` goes
+/// through the socket's own namespace, so it answers for the device the following `ip` and
+/// `tc` commands will act on.
+///
+/// The request is issued on an `AF_INET` datagram socket because that is the family
+/// `SIOCGIFHWADDR` is defined for; an unprivileged process may open it and the ioctl is a
+/// read.
+///
+/// # Errors
+///
+/// Returns [`DatapathError::Device`] when the name cannot be expressed as an interface name,
+/// the socket cannot be opened, or the kernel reports no such device. The errno text is kept
+/// so an operator sees `No such device` rather than a bare failure.
+fn arphrd_type(interface: &str) -> Result<u32, DatapathError> {
+    /// `struct ifreq` from `<net/if.h>`, sized by hand.
+    ///
+    /// `libc` does not expose `ifreq` for Linux (`ifr_ifru` is a union it leaves out), and the
+    /// kernel only writes the two bytes this struct reads. `data` is the union's storage:
+    /// `ifr_hwaddr.sa_family` sits at offset 0 of it.
+    #[repr(C)]
+    struct IfReq {
+        name: [libc::c_char; libc::IFNAMSIZ],
+        data: [u8; IFREQ_DATA_LEN],
+    }
+
+    const SIOCGIFHWADDR: libc::c_ulong = 0x8927;
+    /// `sizeof(((struct ifreq *)0)->ifr_ifru)`, which is `sizeof(struct sockaddr)`.
+    const IFREQ_DATA_LEN: usize = 24;
+
+    if interface.is_empty() || interface.len() >= libc::IFNAMSIZ {
+        return Err(DatapathError::Device(format!(
+            "{interface:?} is not a valid interface name (1..{} bytes)",
+            libc::IFNAMSIZ - 1
+        )));
+    }
+
+    let mut request = IfReq {
+        name: [0; libc::IFNAMSIZ],
+        data: [0; IFREQ_DATA_LEN],
+    };
+    for (slot, byte) in request.name.iter_mut().zip(interface.bytes()) {
+        // `interface` is a byte string, not necessarily UTF-8, and the kernel reads this field
+        // as a C string. `c_char` is `i8` on x86 and `u8` on ARM, so the cast goes through the
+        // same width rather than assuming a sign.
+        *slot = byte as libc::c_char;
+    }
+
+    // SAFETY: `socket(2)` takes plain integers and returns a file descriptor. `SOCK_CLOEXEC`
+    // keeps the descriptor out of the daemon's children (the `tc`/`ip` commands).
+    let fd = unsafe { libc::socket(libc::AF_INET, libc::SOCK_DGRAM | libc::SOCK_CLOEXEC, 0) };
+    if fd < 0 {
+        return Err(DatapathError::Device(format!(
+            "cannot open a socket to read the link type of {interface}: {}",
+            std::io::Error::last_os_error()
+        )));
+    }
+    // SAFETY: `request` is a live, correctly sized `ifreq` for the duration of the call and
+    // `SIOCGIFHWADDR` writes only into it; `fd` is the socket opened above.
+    let result = unsafe { libc::ioctl(fd, SIOCGIFHWADDR, &raw mut request) };
+    let error = std::io::Error::last_os_error();
+    // SAFETY: `fd` is owned by this function and was not closed elsewhere.
+    unsafe { libc::close(fd) };
+
+    if result < 0 {
+        return Err(DatapathError::Device(format!(
+            "cannot read the link type of {interface}: {error}"
+        )));
+    }
+    // `sa_family` is the hardware type for this request, in the host's byte order; the field
+    // is 16 bits wide and the kernel never writes beyond it here.
+    Ok(u32::from(u16::from_ne_bytes([
+        request.data[0],
+        request.data[1],
+    ])))
 }
 
 /// What went wrong while wiring the datapath.
@@ -1162,8 +1242,43 @@ mod tests {
     #[test]
     fn the_loopback_interface_is_present() {
         // An environment without `lo` cannot run any of this, so the assertion doubles as a
-        // sanity check on `/sys/class/net` being readable in a sandbox.
+        // sanity check on the interface lookup being usable in a sandbox.
         assert!(interface_exists("lo"));
         assert!(ifindex("lo").expect("lo has an ifindex") > 0);
+    }
+
+    #[test]
+    fn the_link_type_is_read_from_the_kernel_not_from_sysfs() {
+        // The falsifier for INC-0002's DHCP failure: `daer run` reads the link kind while it
+        // is preparing the datapath, and a device that exists only in the daemon's private
+        // netns has no `/sys/class/net` entry. Reading the type through `SIOCGIFHWADDR`
+        // resolves `lo` in the calling namespace and reports `ARPHRD_LOOPBACK` (772), which
+        // sysfs would only agree with in the initial namespace.
+        assert_eq!(
+            arphrd_type("lo").expect("lo has a hardware type"),
+            772,
+            "ARPHRD_LOOPBACK"
+        );
+        // `lo` is a loopback device, so the datapath must refuse it rather than pick a
+        // parser: a wrong pick here silently misparses every packet.
+        let error = LinkKind::of("lo").expect_err("loopback has no parser");
+        assert!(matches!(error, DatapathError::Device(_)), "{error}");
+        assert!(error.to_string().contains("772"), "{error}");
+    }
+
+    #[test]
+    fn an_absent_interface_has_no_link_type() {
+        // The negative control: a name that resolves nowhere must fail, so a green result
+        // above cannot be a function that returns a constant.
+        let error = arphrd_type("definitely-not-an-interface").expect_err("must fail");
+        assert!(matches!(error, DatapathError::Device(_)), "{error}");
+    }
+
+    #[test]
+    fn an_overlong_interface_name_is_rejected_before_the_ioctl() {
+        // `IFNAMSIZ`-1 bytes is the kernel's limit; a longer name would be truncated into a
+        // *different*, possibly existing device.
+        let error = arphrd_type(&"x".repeat(libc::IFNAMSIZ)).expect_err("must fail");
+        assert!(matches!(error, DatapathError::Device(_)), "{error}");
     }
 }
