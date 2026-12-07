@@ -252,6 +252,11 @@ fn reset_routing(ebpf: &mut Ebpf) -> Result<(), String> {
 ///
 /// `data_out` is sized `data.len() + 256 + 2` because the kernel writes back the packet
 /// plus headroom; `aya` requires the buffer to be at least that large.
+///
+/// The program is loaded here, not at `Ebpf::load`: `aya` parses and relocates the object but
+/// leaves `BPF_PROG_LOAD` to `Program::load`, and `test_run` needs the resulting program fd.
+/// Without this every case failed with `the program is not loaded`, which named no cause. Each
+/// program name is driven by exactly one case, so the load happens once per program.
 fn run(ebpf: &mut Ebpf, name: &str, data: &[u8], ctx: &[u8]) -> Result<u32, String> {
     let program = ebpf
         .program_mut(name)
@@ -259,6 +264,9 @@ fn run(ebpf: &mut Ebpf, name: &str, data: &[u8], ctx: &[u8]) -> Result<u32, Stri
     let classifier: &mut SchedClassifier = program
         .try_into()
         .map_err(|e: aya::programs::ProgramError| format!("{name} is not a tc classifier: {e}"))?;
+    classifier
+        .load()
+        .map_err(|e| format!("{name} was rejected by the verifier: {e}"))?;
 
     let mut data_out = vec![0u8; data.len() + 256 + 2];
     let mut ctx_out = vec![0u8; ctx.len()];

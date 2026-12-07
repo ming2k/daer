@@ -159,6 +159,74 @@ fn ci_builds_and_verifies_the_release_artifacts() {
     }
 }
 
+/// A program driven by `BPF_PROG_TEST_RUN` must be loaded first, and the harness must say so.
+///
+/// `Ebpf::load` parses and relocates the object but leaves `BPF_PROG_LOAD` to
+/// `Program::load`; `test_run` then needs the resulting program fd. The kernel-datapath gate
+/// called `test_run` without ever loading, and every one of its 57 cases failed with
+/// `the program is not loaded` — a message that names no cause and, because the job needs
+/// `CAP_BPF`, could only be discovered on a privileged runner.
+///
+/// The gate below reads the harness: every `test_run` call site must be in a function that
+/// also calls `load()`. It is a source check rather than a test of `aya`, because the property
+/// is about how this workspace drives the API and the failure mode is invisible without
+/// privilege.
+#[test]
+fn the_datapath_harness_loads_a_program_before_driving_it() {
+    let path = workspace_path("tests/e2e/ebpf_datapath.rs");
+    let text = fs::read_to_string(&path).expect("the datapath harness is readable");
+
+    // Split into top-level function bodies by `\nfn ` / `\n    fn ` boundaries. The harness has
+    // few functions, so a line scan is enough and does not need a parser.
+    let mut function = String::new();
+    let mut function_name = String::from("<file scope>");
+    let mut offenders = Vec::new();
+    for line in text.lines() {
+        let trimmed = line.trim_start();
+        if trimmed.starts_with("fn ") || trimmed.starts_with("pub fn ") {
+            check_driver(&function_name, &function, &mut offenders);
+            function.clear();
+            function_name = trimmed
+                .trim_start_matches("pub ")
+                .trim_start_matches("fn ")
+                .split(['(', '<'])
+                .next()
+                .unwrap_or("<unnamed>")
+                .to_owned();
+        }
+        // Comments are dropped, not scanned: a doc comment above `run` explains `test_run`,
+        // and attributing that sentence to the previous function is how the first version of
+        // this check blamed `reset_routing`.
+        if !trimmed.starts_with("//") {
+            function.push_str(line);
+            function.push('\n');
+        }
+    }
+    check_driver(&function_name, &function, &mut offenders);
+
+    assert!(
+        offenders.is_empty(),
+        "these functions call `test_run` without loading the program first: {offenders:?}"
+    );
+
+    // The negative control: the same check must flag a body that drives a program without
+    // loading it, otherwise a green result above proves nothing.
+    let mut control = Vec::new();
+    check_driver(
+        "control",
+        "fn control() { classifier.test_run(options)?; }",
+        &mut control,
+    );
+    assert_eq!(control, ["control"], "the check cannot fail");
+}
+
+/// Records `name` when `body` calls `test_run` without a `load()`.
+fn check_driver(name: &str, body: &str, offenders: &mut Vec<String>) {
+    if body.contains("test_run") && !body.contains(".load()") {
+        offenders.push(name.to_owned());
+    }
+}
+
 fn reason(line: &str) -> Option<&str> {
     let (_, rest) = line.split_once('=')?;
     let rest = rest.trim_start().strip_prefix('"')?;
