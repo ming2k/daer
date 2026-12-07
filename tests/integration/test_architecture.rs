@@ -236,6 +236,17 @@ fn the_datapath_harness_loads_and_threads_each_program() {
         "no tail-call target is written; 29 cases silently stop redirecting"
     );
 
+    // `trace_pipe` blocks on `read(2)` until the next event. Opening it without `O_NONBLOCK`
+    // hung the kernel-datapath job until its 40-minute timeout, which reads as an infrastructure
+    // failure rather than a harness bug.
+    if text.contains("trace_pipe") {
+        assert!(
+            text.contains("O_NONBLOCK"),
+            "`trace_pipe` is opened blocking; the drain hangs the privileged gate after the \
+             last case"
+        );
+    }
+
     // The negative control: a driver that ignores the write-back must be detectable, or the
     // assertion above is satisfied by any text at all.
     if !driver.contains("built.data") {

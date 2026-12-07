@@ -625,12 +625,22 @@ fn every_datapath_case_passes() {
 fn drain_trace_pipe() -> String {
     use std::io::Read as _;
 
-    let Ok(mut file) = std::fs::OpenOptions::new()
-        .read(true)
-        .open("/sys/kernel/tracing/trace_pipe")
-    else {
-        return String::new();
+    // `trace_pipe` blocks on `read(2)` until the next event, which would hang the gate after
+    // the last case; `O_NONBLOCK` makes an empty pipe report `EAGAIN` instead. The previous
+    // version opened it blocking and the kernel-datapath job sat there until its timeout.
+    // SAFETY: `open(2)` takes a NUL-terminated path and plain flags; the returned fd is owned
+    // by `File` below.
+    let fd = unsafe {
+        libc::open(
+            c"/sys/kernel/tracing/trace_pipe".as_ptr(),
+            libc::O_RDONLY | libc::O_NONBLOCK | libc::O_CLOEXEC,
+        )
     };
+    if fd < 0 {
+        return String::new();
+    }
+    // SAFETY: `fd` was just returned by `open` and is not owned anywhere else.
+    let mut file = unsafe { <std::fs::File as std::os::fd::FromRawFd>::from_raw_fd(fd) };
 
     let mut collected = String::new();
     let mut buffer = [0u8; 8192];
@@ -638,8 +648,8 @@ fn drain_trace_pipe() -> String {
         match file.read(&mut buffer) {
             Ok(0) => break,
             Ok(read) => collected.push_str(&String::from_utf8_lossy(&buffer[..read])),
-            // A non-blocking read would report `EAGAIN`; this one blocks, so an error means the
-            // file is gone or unreadable and there is nothing more to collect.
+            // `EAGAIN` is the normal "no more events right now" answer.
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => break,
             Err(_) => break,
         }
     }
