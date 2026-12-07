@@ -28,6 +28,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `check` are chained, and `test_architecture`'s source gate fails when `run_case` stops
   threading it — the check needs no capability, so the defect cannot hide until a privileged
   run.
+- **The LPM template is the inner map, as the reference harness had it.** `bpf_test.c`'s
+  `setup` programs write their prefixes into `unused_lpm_type` and then read them back through
+  `lpm_array_map[slot]`; the slot must therefore hold *that* map. A freshly created trie of the
+  same shape inserts and loads and then misses every lookup, which kept 22 `ipset`,
+  `source_ipset` and redirect cases red. The harness also drains `trace_pipe` after each case
+  now, so a failing `check` names the field it disagreed with instead of only its verdict.
 - **The harness primes the two maps `aya` leaves to the caller.** `bpf_test.c` declares
   `entry_call_map`'s tail-call target in its `.values` initialiser and `lpm_array_map` is an
   `ARRAY_OF_MAPS` whose slots must hold a live inner trie; `Ebpf::load` writes neither, and the

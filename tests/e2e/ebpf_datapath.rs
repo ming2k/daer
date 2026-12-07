@@ -256,45 +256,58 @@ fn fill_tail_call_target(ebpf: &mut Ebpf) -> Result<(), String> {
         .map_err(|e| format!("cannot point entry_call_map[0] at {entry}: {e}"))
 }
 
-/// Gives every `lpm_array_map` slot a live inner trie.
+/// Gives every `lpm_array_map` slot the object's own `unused_lpm_type` trie.
 ///
 /// `route_match_lpm` does `bpf_map_lookup_elem(&lpm_array_map, &index)` and treats a `NULL` as
 /// `-EFAULT`, so an unfilled slot makes every `ipset(...)`/`source_ipset(...)` case fail before
-/// it can match. The trie's type, key size and value size must be the ones
-/// `unused_lpm_type` declares, which is what `LpmTrie::create` with those bounds reproduces —
-/// the same construction `daer_ebpf::publish::publish_lpm` uses at runtime.
+/// it can match.
+///
+/// # Why the template map, not a fresh trie
+///
+/// `bpf_test.c`'s `setup` programs write their prefixes into **`unused_lpm_type`**, the object's
+/// `BPF_MAP_TYPE_LPM_TRIE` template. The reference harness stored that very map in
+/// `lpm_array_map[0]`, so the entries a `setup` program wrote were the entries
+/// `route_match_lpm` found. A freshly created trie is a *different* map: inserting it compiles
+/// and loads, and then every lookup is a miss.
 fn fill_lpm_slots(ebpf: &mut Ebpf) -> Result<(), String> {
-    use aya::maps::{ArrayOfMaps, IterableMap as _, LpmTrie, MapData};
+    use aya::maps::{ArrayOfMaps, MapData};
 
+    let template = daer_ebpf::names::map::UNUSED_LPM_TYPE;
     let name = daer_ebpf::names::map::LPM_ARRAY;
-    let data = ebpf
-        .map_mut(name)
+
+    // `outer` is taken out of the object so the template can be borrowed from it at the same
+    // time: an `ArrayOfMaps` holds the outer handle mutably, and `set` needs the inner handle's
+    // fd. The kernel keeps its own reference to the inner map, so the template stays writable
+    // through the object afterwards — which is what the `setup` programs rely on.
+    let outer_map = ebpf
+        .take_map(name)
         .ok_or_else(|| format!("missing {name}"))?;
-    let mut outer = ArrayOfMaps::<&mut MapData, MapData>::try_from(data)
+    let mut outer = ArrayOfMaps::<MapData, MapData>::try_from(outer_map)
         .map_err(|e| format!("{name} is not an array of maps: {e}"))?;
+
+    let inner = ebpf
+        .map_mut(template)
+        .ok_or_else(|| format!("missing {template}"))?;
+    let inner = match inner {
+        aya::maps::Map::LpmTrie(data) => data,
+        _ => {
+            return Err(format!(
+                "{template} is not the LPM trie the cases write into"
+            ));
+        }
+    };
 
     // `MAX_LPM_NUM` from the C: `ROUTING_EPOCH_SLOT_NUM * MAX_MATCH_SET_LEN + 8`. Every slot is
     // filled because a case may address any of them, and an empty slot is an `-EFAULT` verdict
     // rather than a miss.
     let slots = 2 * u32::try_from(daer_ebpf::abi::MAX_MATCH_SET_LEN).expect("fits a u32") + 8;
     for index in 0..slots {
-        let trie = LpmTrie::<MapData, [u8; 16], u32>::create(LPM_MAX_ENTRIES, LPM_FLAGS)
-            .map_err(|e| format!("cannot create the trie for {name}[{index}]: {e}"))?;
         outer
-            .set(index, trie.map(), 0)
-            .map_err(|e| format!("cannot store the trie in {name}[{index}]: {e}"))?;
+            .set(index, inner, 0)
+            .map_err(|e| format!("cannot store {template} in {name}[{index}]: {e}"))?;
     }
     Ok(())
 }
-
-/// How many prefixes one `lpm_array_map` slot's trie may hold.
-///
-/// The object's `unused_lpm_type` template declares `MAX_LPM_SIZE`; the kernel rejects an inner
-/// map whose bounds are wider than the template's, and a narrower one would silently cap the
-/// cases. It matches `daer_ebpf::publish`'s constant, which is the same template.
-const LPM_MAX_ENTRIES: u32 = 2_048_000;
-/// `BPF_F_NO_PREALLOC`, which the object's template sets.
-const LPM_FLAGS: u32 = u32::from_le_bytes(*b"\x01\0\0\0");
 
 /// Loads every program in the object, so each is addressable by `test_run`.
 fn load_every_program(ebpf: &mut Ebpf) -> Result<(), String> {
@@ -570,8 +583,17 @@ fn every_datapath_case_passes() {
 
     let mut failures = Vec::new();
     for case in &cases {
+        // `bpf_printk` goes to `trace_pipe`, not to the test's stderr. The reference harness
+        // drained it after every case, which is how a failing `check` named the field it
+        // disagreed with; without it the only signal is the verdict number.
+        let _ = drain_trace_pipe();
         if let Err(error) = run_case(&mut ebpf, case) {
-            failures.push(error);
+            let trace = drain_trace_pipe();
+            failures.push(if trace.trim().is_empty() {
+                error
+            } else {
+                format!("{error}\n    datapath trace:\n{trace}")
+            });
         }
     }
 
@@ -582,6 +604,38 @@ fn every_datapath_case_passes() {
         cases.len(),
         failures.join("\n  ")
     );
+}
+
+/// Reads and clears whatever the datapath wrote to `trace_pipe` since the last call.
+///
+/// `bpf_printk` in `bpf_test.h` is the self-checking C's only diagnostic: it names the field a
+/// `check` disagreed with (`status_code(7) != 0`, `skb->cb[0] != TPROXY_MARK`, …). The
+/// reference harness read it after every case; the Rust one did not, so a failing case reported
+/// a bare verdict. A missing `trace_pipe` (no `tracefs`, or a tracefs mount without permission)
+/// yields an empty string rather than failing the case: the verdict is the assertion, the trace
+/// is context.
+fn drain_trace_pipe() -> String {
+    use std::io::Read as _;
+
+    let Ok(mut file) = std::fs::OpenOptions::new()
+        .read(true)
+        .open("/sys/kernel/tracing/trace_pipe")
+    else {
+        return String::new();
+    };
+
+    let mut collected = String::new();
+    let mut buffer = [0u8; 8192];
+    loop {
+        match file.read(&mut buffer) {
+            Ok(0) => break,
+            Ok(read) => collected.push_str(&String::from_utf8_lossy(&buffer[..read])),
+            // A non-blocking read would report `EAGAIN`; this one blocks, so an error means the
+            // file is gone or unreadable and there is nothing more to collect.
+            Err(_) => break,
+        }
+    }
+    collected
 }
 
 #[test]
