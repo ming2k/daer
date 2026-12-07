@@ -9,7 +9,7 @@ project-specific test runner script.
 
 | Path | Runs as | Entry point | Answers |
 | :--- | :--- | :--- | :--- |
-| `install.sh` | user; `sudo` for backup/copy/rollback | `scripts/install.sh` | Builds the release binaries and datapath object, backs up any existing install under `/var/lib/daer/backups`, installs under `/usr`, and reloads the systemd unit. Supports `--rollback [BACKUP]` and `--list-backups`. |
+| `install.sh` | user; `sudo` for backup/copy/rollback | `scripts/install.sh` | Builds from source or downloads prebuilt binaries with `--release`, backs up any existing install under `/var/lib/daer/backups`, installs under `/usr`, and reloads the systemd unit. Supports `--rollback [BACKUP]` and `--list-backups`. |
 | `delivery-check.sh` | root (`sudo`); `--preflight` as user | direct | Manual release gate: real daemon, real TCX, a real node, and the `SIGKILL` lifetime proof. Needs a site config and a disposable host. |
 | `rules/dat_to_rules.py` | user | `python3 scripts/rules/dat_to_rules.py` | Converts a legacy `geoip.dat` / `geosite.dat` into Canonical Rule Source (`.rules`). It is a producer tool, not a test runner. |
 

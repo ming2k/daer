@@ -82,28 +82,27 @@ reason, then adds only distribution files such as the example configuration and 
 
 ### Prebuilt Linux artifacts
 
-A tagged release publishes three files, all built by `cargo xtask dist` (the same task the
-`package` CI job runs on every push):
+Install the latest stable release as your normal user:
 
-| File | Use |
+```sh
+curl -fsSL https://raw.githubusercontent.com/ming2k/daer/main/scripts/install.sh | bash
+```
+
+The installer verifies the archive against `SHA256SUMS` and uses `sudo` for the system
+install. It creates `/etc/daer/config.toml` on first install, preserves it on upgrades,
+and backs up the previous installation under `/var/lib/daer/backups`. Use
+`bash install.sh --rollback` with a downloaded copy of the script to restore a backup.
+Apply the host settings above, configure daer and start it with
+`sudo systemctl enable --now daer`. For an upgrade, run `sudo systemctl restart daer`.
+
+| Release asset | Use |
 | :--- | :--- |
-| `daer-<version>-<arch>-linux-gnu.tar.gz` | any distribution: `sudo tar -C / -xzf …` |
-| `daer_<version>_<deb_arch>.deb` | Debian/Ubuntu: `sudo dpkg -i …` |
-| `daer-datapath-<version>-src.tar.gz` | the datapath source plus `build-object.sh`, for a kernel whose BTF differs from the bundled object |
+| `daer-<version>-<arch>-linux-gnu.tar.gz` | Prebuilt install tree for x86_64 or aarch64 with glibc 2.35+ |
+| `daer-datapath-<version>-src.tar.gz` | Rebuild the eBPF object for the target kernel |
+| `SHA256SUMS` | Verify the downloaded archives |
 
-Both install trees are identical and already absolute to `/`: `usr/bin/daer`,
-`usr/bin/daer-drb`, `usr/lib/daer/datapath.bpf.o`, `usr/lib/systemd/system/daer.service`,
-`etc/daer/config.toml` (0640, a dpkg conffile), `etc/daer/example.toml`,
-`usr/share/daer/daer.schema.json`, `usr/share/doc/daer/README.release.md` and an empty
-`var/lib/daer/rules/`. Host sysctls, configuration and the first start are the same three
-steps as an in-tree install; `usr/share/doc/daer/README.release.md` in the archive repeats
-them.
-
-The archives are byte-for-byte reproducible (`SOURCE_DATE_EPOCH`, sorted members, `gzip -n`),
-so `SHA256SUMS` in the release body can be checked against a local rebuild. The binaries are
-built on Ubuntu 22.04 — glibc 2.35 — because a binary linked on a newer distribution fails
-on an older one with `GLIBC_2.39 not found`, which is the most common "it does not start"
-report a prebuilt proxy gets.
+If you previously installed the Debian package, save your configuration and remove the
+package with `sudo apt remove daer` before switching to the script.
 
 `cargo xtask ebpf` needs `DAER_DATAPATH_SRC` (defaults to `ebpf/kern`) and `DAER_BPF_HEADERS`
 (defaults to `ebpf/kern/headers`). `ebpf/kern/headers/vmlinux.h` must match the target kernel;

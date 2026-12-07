@@ -63,7 +63,7 @@ That is exactly what `daer-datapath-*-src.tar.gz`'s `build-object.sh` does on an
 [Deployment § Build](../how-to/deployment.md#prebuilt-linux-artifacts) is the operator view.
 
 `cargo xtask dist` is the release producer: it stages the same tree `cargo xtask install`
-writes, adds the distribution files, and emits the tarball, the `.deb` and the datapath source
+writes, adds the distribution files, and emits the Linux tarball and the datapath source
 archive. It writes to `target/dist` by default (`--out`, `--version`). The `package` CI job runs
 it on every push, including a byte-for-byte reproducibility diff, so a packager that cannot run
 is caught by a merge rather than by a tag.

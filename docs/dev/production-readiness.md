@@ -18,7 +18,7 @@ feature list. A build that passes unit tests is not automatically a production b
 > `cargo xtask preflight`, and — under `unshare -Urnm` — the `control_netns_lifecycle`,
 > IPv4/IPv6 TCP `control_transparent`, **both two-namespace UDP cases**
 > (`control_transparent_udp4/6`), `cli_live` and `cli_reload` cases. The kernel gate includes
-> the six cgroup v2 `pname` hooks. `cargo xtask dist` produces the tarball, the `.deb` and the
+> the six cgroup v2 `pname` hooks. `cargo xtask dist` produces the Linux tarball and the
 > datapath source archive, verified byte-for-byte reproducible; the `package` CI job does the
 > same on every push. The two-namespace UDP cases previously failed on every run (INC-0002);
 > they now pass locally under a user namespace, which is not the same as passing as root on a

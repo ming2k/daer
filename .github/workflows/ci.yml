@@ -87,11 +87,6 @@ jobs:
       - uses: actions/checkout@v5
       - uses: EmbarkStudios/cargo-deny-action@v2
 
-  # The release artifacts are produced by `cargo xtask dist`, and until this job existed the
-  # only thing that ran it was the release workflow — on a tag, after the merge, by which time
-  # a broken packager is a failed release. The artifacts are unpacked here too: a `.deb` with
-  # a valid header but a wrong payload is not a package, and `daer check` is the unprivileged
-  # gate (ADR-0029) that a fresh install has to survive.
   package:
     runs-on: ubuntu-latest
     timeout-minutes: 40
@@ -114,6 +109,8 @@ jobs:
         env:
           SOURCE_DATE_EPOCH: "0"
         run: cargo run --locked --package xtask -- dist --out dist
+      - name: Check installer syntax
+        run: bash -n scripts/install.sh
       - name: The archives are installable as they are
         run: |
           set -euo pipefail
@@ -128,10 +125,6 @@ jobs:
           /tmp/install/usr/bin/daer version
           /tmp/install/usr/bin/daer check --config /tmp/install/etc/daer/config.toml \
             --object /tmp/install/usr/lib/daer/datapath.bpf.o
-          deb="$(ls daer_*.deb)"
-          dpkg-deb --info "$deb" > /dev/null
-          dpkg-deb --extract "$deb" /tmp/install-deb
-          test -x /tmp/install-deb/usr/bin/daer
           # The datapath source archive must rebuild the object it ships with: this is the
           # only fallback for a kernel whose BTF disagrees with the vendored headers.
           mkdir -p /tmp/datapath-src

@@ -2,13 +2,12 @@
 
 //! `cargo xtask dist` — turn a built tree into the artifacts a release publishes.
 //!
-//! One staged tree, three artifacts:
+//! One staged tree, two archives:
 //!
 //! | Artifact | For | Install |
 //! | --- | --- | --- |
 //! | `daer-<version>-<arch>-linux-gnu.tar.gz` | any distribution | `tar -C / -xzf …` |
-//! | `daer_<version>_<deb_arch>.deb` | Debian, Ubuntu | `dpkg -i …` |
-//! | `daer-datapath-<version>.tar.gz` | a kernel whose BTF differs from the bundled object | `build-object.sh` |
+//! | `daer-datapath-<version>-src.tar.gz` | a kernel whose BTF differs from the bundled object | `build-object.sh` |
 //!
 //! # Why the file list is not repeated here
 //!
@@ -17,15 +16,6 @@
 //! config, JSON schema, the empty rule directory) and a release README, so a binary that
 //! drops out of the install set fails in the same place for every producer. The test below
 //! pins the two lists against the plan.
-//!
-//! # Why `tar` and `ar` are written in Rust
-//!
-//! `dpkg-deb` and `tar` are missing from minimal CI images and from a developer's laptop
-//! often enough that a release job would start failing for reasons unrelated to the release.
-//! Writing ustar and `ar` is a few score lines each; the formats are frozen. `gzip` is still
-//! an external tool: writing a compressor would be a real dependency's worth of code, and
-//! `gzip -n` (no name, no timestamp) is what makes the archives byte-identical between the
-//! two architecture jobs.
 //!
 //! # Determinism
 //!
@@ -92,10 +82,6 @@ const RELEASE_README: &str = "\
 Extract at the root; every path is already absolute to `/`:
 
     sudo tar -C / -xzf daer-<version>-<arch>-linux-gnu.tar.gz
-
-or install the Debian package:
-
-    sudo dpkg -i daer_<version>_<arch>.deb
 
 Then:
 
@@ -179,7 +165,6 @@ echo "built $out for $bpf_arch ($(uname -r))"
 /// half-filled release.
 pub fn run(root: &Path, out_dir: &Path, version: &str) -> Result<Vec<PathBuf>, String> {
     let target_arch = env::consts::ARCH;
-    let deb_arch = deb_arch(target_arch)?;
     let stage = out_dir.join(format!("stage-{target_arch}"));
 
     fs::create_dir_all(out_dir)
@@ -200,37 +185,14 @@ pub fn run(root: &Path, out_dir: &Path, version: &str) -> Result<Vec<PathBuf>, S
     // 1. The portable archive: `tar -C / -xzf` is the whole install.
     let tarball = out_dir.join(archive_name(version, target_arch));
     let members = collect(&stage)?;
-    let tar = build_tar(&members, "")?;
+    let tar = build_tar(&members)?;
     fs::write(&tarball, gzip(&tar)?)
         .map_err(|error| format!("cannot write {}: {error}", tarball.display()))?;
     written.push(tarball);
 
-    // 2. The Debian package: the same tree plus the control metadata.
-    let control = control_file(version, deb_arch);
-    let conffiles = CONFFILES.join("\n") + "\n";
-    // `dpkg` reads the control members by name (`./control`), and its own `dpkg-deb` writes
-    // exactly that spelling. The data archive uses the members' `./`-prefixed names verbatim,
-    // which is also what `dpkg-deb --contents` prints.
-    let control_tar = build_tar(
-        &[
-            Member::file("./control", 0o644, control.as_bytes()),
-            Member::file("./conffiles", 0o644, conffiles.as_bytes()),
-        ],
-        "",
-    )?;
-    let data_tar = build_tar(&members, "")?;
-    let deb = out_dir.join(deb_name(version, deb_arch));
-    let bytes = ar(&[
-        ("debian-binary", b"2.0\n".to_vec()),
-        ("control.tar.gz", gzip(&control_tar)?),
-        ("data.tar.gz", gzip(&data_tar)?),
-    ])?;
-    fs::write(&deb, bytes).map_err(|error| format!("cannot write {}: {error}", deb.display()))?;
-    written.push(deb);
-
-    // 3. The datapath source, for a kernel whose BTF disagrees with the vendored snapshot.
+    // The datapath source is used for kernels that need a host-specific build.
     let source = out_dir.join(datapath_source_name(version));
-    let source_tar = build_tar(&datapath_source_members(root, version)?, "")?;
+    let source_tar = build_tar(&datapath_source_members(root, version)?)?;
     fs::write(&source, gzip(&source_tar)?)
         .map_err(|error| format!("cannot write {}: {error}", source.display()))?;
     written.push(source);
@@ -252,62 +214,13 @@ pub fn run(root: &Path, out_dir: &Path, version: &str) -> Result<Vec<PathBuf>, S
     Ok(written)
 }
 
-/// The configuration paths dpkg must treat as operator data on upgrade.
-const CONFFILES: &[&str] = &["/etc/daer/config.toml"];
-
 /// The archive name a release publishes.
 fn archive_name(version: &str, arch: &str) -> String {
     format!("daer-{version}-{arch}-linux-gnu.tar.gz")
 }
 
-/// The Debian package name a release publishes.
-fn deb_name(version: &str, deb_arch: &str) -> String {
-    format!("daer_{version}_{deb_arch}.deb")
-}
-
 fn datapath_source_name(version: &str) -> String {
     format!("daer-datapath-{version}-src.tar.gz")
-}
-
-/// Maps the Rust target architecture to the Debian one.
-///
-/// A mismatch here is silent: `dpkg` would install an amd64 package on arm64 and the binary
-/// would fail with "exec format error" after the fact. Unknown architectures are refused
-/// rather than approximated.
-fn deb_arch(arch: &str) -> Result<&'static str, String> {
-    match arch {
-        "x86_64" => Ok("amd64"),
-        "aarch64" => Ok("arm64"),
-        "riscv64" => Ok("riscv64"),
-        other => Err(format!(
-            "{other} has no Debian architecture mapping; add it here or ship the tarball only"
-        )),
-    }
-}
-
-/// The `DEBIAN/control` body.
-fn control_file(version: &str, deb_arch: &str) -> String {
-    format!(
-        "\
-Package: daer
-Version: {version}
-Architecture: {deb_arch}
-Maintainer: daer maintainers <noreply@example.invalid>
-Section: net
-Priority: optional
-Depends: libc6 (>= 2.35), iproute2
-Recommends: systemd, nftables
-Homepage: https://github.com/ming2k/daer
-Description: eBPF transparent proxy for Linux with a Rust userspace
- daer intercepts traffic with an eBPF TCX datapath, routes each flow through
- IP and domain rule sets, and relays it through the configured outbound.
- .
- It is a single system-wide gateway: there is no per-application proxy
- configuration and no PAC file. The daemon needs Linux 6.6+, a cgroup v2
- unified hierarchy, and CAP_BPF, CAP_NET_ADMIN, CAP_PERFMON and CAP_SYS_ADMIN,
- all carried by the installed systemd unit.
-"
-    )
 }
 
 /// Copies [`DISTRIBUTION_FILES`] into the staged tree.
@@ -329,7 +242,7 @@ fn stage_distribution_files(root: &Path, stage: &Path) -> Result<(), String> {
         }
     }
     // The installed configuration is operator data from the moment it exists; the plan
-    // installs it 0640 and lists it as a backup, and dpkg must see the same file.
+    // also installs it with mode 0640.
     write_file(
         &stage.join("etc/daer/config.toml"),
         DEFAULT_CONFIG.as_bytes(),
@@ -433,14 +346,7 @@ fn collect(root: &Path) -> Result<Vec<Member>, String> {
 fn walk(root: &Path, directory: &Path, members: &mut Vec<Member>) -> Result<(), String> {
     let entries = fs::read_dir(directory)
         .map_err(|error| format!("cannot read {}: {error}", directory.display()))?;
-    let mut paths: Vec<PathBuf> = entries
-        .flatten()
-        .map(|entry| entry.path())
-        .filter(|path| {
-            // The Debian control directory is metadata for `dpkg`, never an installed path.
-            path.file_name().is_none_or(|name| name != "DEBIAN")
-        })
-        .collect();
+    let mut paths: Vec<PathBuf> = entries.flatten().map(|entry| entry.path()).collect();
     paths.sort();
     for path in paths {
         let relative = path
@@ -486,13 +392,10 @@ fn epoch() -> u64 {
 }
 
 /// Writes a ustar archive.
-///
-/// `prefix` is prepended to every member name, which is how the Debian data archive spells
-/// its entries (`./usr/bin/daer`) while the tarball spells its own without it.
-fn build_tar(members: &[Member], prefix: &str) -> Result<Vec<u8>, String> {
+fn build_tar(members: &[Member]) -> Result<Vec<u8>, String> {
     let mut out = Vec::new();
     for member in members {
-        let name = format!("{prefix}{}", member.name);
+        let name = &member.name;
         let (typeflag, data): (u8, &[u8]) = match &member.kind {
             Kind::File(bytes) => (b'0', bytes),
             Kind::Directory => (b'5', &[]),
@@ -502,7 +405,7 @@ fn build_tar(members: &[Member], prefix: &str) -> Result<Vec<u8>, String> {
         let name = if typeflag == b'5' && !name.ends_with('/') {
             format!("{name}/")
         } else {
-            name
+            name.clone()
         };
         write_header(&mut out, &name, member.mode, data.len() as u64, typeflag)?;
         out.extend_from_slice(data);
@@ -562,32 +465,6 @@ fn write_octal(field: &mut [u8], value: u64) {
     };
     field[..digits].copy_from_slice(text.as_bytes());
     field[digits] = 0;
-}
-
-/// Writes a `ar` archive, the container a `.deb` is.
-fn ar(members: &[(&str, Vec<u8>)]) -> Result<Vec<u8>, String> {
-    let mut out = Vec::new();
-    out.extend_from_slice(b"!<arch>\n");
-    for (name, data) in members {
-        let header = format!(
-            "{:<16}{:<12}{:<6}{:<6}{:<8}{:<10}`\n",
-            name,
-            epoch(),
-            0,
-            0,
-            "100644",
-            data.len()
-        );
-        if header.len() != 60 {
-            return Err(format!("ar member header for {name:?} is not 60 bytes"));
-        }
-        out.extend_from_slice(header.as_bytes());
-        out.extend_from_slice(data);
-        if data.len() % 2 == 1 {
-            out.push(b'\n');
-        }
-    }
-    Ok(out)
 }
 
 /// Compresses with `gzip -n`, so no name or timestamp enters the archive.
@@ -658,40 +535,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_debian_architecture_is_never_guessed() {
-        assert_eq!(deb_arch("x86_64"), Ok("amd64"));
-        assert_eq!(deb_arch("aarch64"), Ok("arm64"));
-        assert!(deb_arch("mips").is_err());
-    }
-
-    #[test]
     fn the_artifact_names_carry_the_version_and_the_architecture() {
         assert_eq!(
             archive_name("0.1.5", "x86_64"),
             "daer-0.1.5-x86_64-linux-gnu.tar.gz"
         );
-        assert_eq!(deb_name("0.1.5", "amd64"), "daer_0.1.5_amd64.deb");
         assert_eq!(
             datapath_source_name("0.1.5"),
             "daer-datapath-0.1.5-src.tar.gz"
         );
-    }
-
-    #[test]
-    fn the_control_file_declares_the_glibc_floor_the_binary_needs() {
-        let control = control_file("1.2.3", "amd64");
-        assert!(control.contains("Package: daer"));
-        assert!(control.contains("Version: 1.2.3"));
-        assert!(control.contains("Architecture: amd64"));
-        // The release runners are Ubuntu 22.04 (glibc 2.35); a package that promised less
-        // would install and then fail with "GLIBC_2.39 not found".
-        assert!(control.contains("libc6 (>= 2.35)"), "{control}");
-    }
-
-    #[test]
-    fn the_installed_configuration_is_a_dpkg_conffile() {
-        // An upgrade must not silently overwrite the operator's routing policy.
-        assert_eq!(CONFFILES, ["/etc/daer/config.toml"]);
     }
 
     #[test]
@@ -729,7 +581,7 @@ mod tests {
 
     #[test]
     fn a_tar_header_has_the_fields_a_reader_expects() {
-        let tar = build_tar(&[Member::file("./usr/bin/daer", 0o755, b"hello")], "").unwrap();
+        let tar = build_tar(&[Member::file("./usr/bin/daer", 0o755, b"hello")]).unwrap();
         assert_eq!(tar.len(), 512 + 512 + 1024);
         assert_eq!(&tar[..14], b"./usr/bin/daer");
         assert_eq!(&tar[100..108], b"0000755\0");
@@ -751,7 +603,7 @@ mod tests {
 
     #[test]
     fn a_directory_entry_ends_in_a_slash() {
-        let tar = build_tar(&[Member::directory("./var/lib/daer/rules", 0o755)], "").unwrap();
+        let tar = build_tar(&[Member::directory("./var/lib/daer/rules", 0o755)]).unwrap();
         assert_eq!(&tar[..22], b"./var/lib/daer/rules/\0");
         assert_eq!(tar[156], b'5');
         assert_eq!(&tar[124..136], b"00000000000\0");
@@ -760,24 +612,8 @@ mod tests {
     #[test]
     fn an_over_long_path_is_refused_rather_than_truncated() {
         let name = format!("./{}/file", "d".repeat(100));
-        let error = build_tar(&[Member::file(&name, 0o644, b"x")], "").unwrap_err();
+        let error = build_tar(&[Member::file(&name, 0o644, b"x")]).unwrap_err();
         assert!(error.contains("100-byte"), "{error}");
-    }
-
-    #[test]
-    fn an_ar_archive_has_the_header_a_deb_reader_expects() {
-        let bytes = ar(&[
-            ("debian-binary", b"2.0\n".to_vec()),
-            ("control.tar.gz", b"c".to_vec()),
-        ])
-        .unwrap();
-        assert_eq!(&bytes[..8], b"!<arch>\n");
-        assert_eq!(&bytes[8..24], b"debian-binary   ");
-        assert_eq!(&bytes[66..68], b"`\n");
-        assert_eq!(&bytes[68..72], b"2.0\n");
-        // A member of odd length is padded so the next header starts on an even offset.
-        let second = 68 + 4;
-        assert_eq!(&bytes[second..second + 14], b"control.tar.gz");
     }
 
     #[test]
@@ -831,7 +667,7 @@ mod tests {
         for (relative, _, _) in DISTRIBUTION_FILES {
             assert!(
                 plan.contains(relative),
-                "packaging/daer.plan.toml does not install {relative}, so the deb and the \
+                "packaging/daer.plan.toml does not install {relative}, so the archive and the \
                  package plan now ship different trees"
             );
         }

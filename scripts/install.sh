@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# Build daer and install it under /usr, backing up any previously installed
-# artifacts so an operator can roll back if an upgrade fails.
+# Install daer under /usr and back up previously installed files.
 #
-#   scripts/install.sh
+#   scripts/install.sh             (build from source)
+#   scripts/install.sh --release   (download the latest release)
 #   scripts/install.sh --rollback [BACKUP]
 #   scripts/install.sh --list-backups
 #
@@ -10,7 +10,6 @@
 # for backing up existing files, installing into /usr, and reloading systemd.
 set -euo pipefail
 
-root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 install_root="${DAER_INSTALL_ROOT:-}"
 install_root="${install_root%/}"
 backup_root="${DAER_BACKUP_DIR:-/var/lib/daer/backups}"
@@ -19,6 +18,7 @@ backup_keep="${DAER_BACKUP_KEEP:-5}"
 no_sudo="${DAER_NO_SUDO:-0}"
 
 active_stage=""
+download_dir=""
 active_tmp_backup=""
 active_tmp_latest=""
 created_backup=""
@@ -27,6 +27,7 @@ usage() {
     cat <<EOF
 Usage:
   scripts/install.sh                     Build, back up existing files, and install to /usr
+  scripts/install.sh --release           Install the latest GitHub release
   scripts/install.sh --rollback [BACKUP] Restore files from a backup (default: latest)
   scripts/install.sh --list-backups      List available backups under ${backup_root}
   scripts/install.sh -h, --help          Show this help message
@@ -66,11 +67,66 @@ cleanup_on_exit() {
     if [[ -n "$active_stage" && -d "$active_stage" ]]; then
         rm -rf "$active_stage"
     fi
+    if [[ -n "$download_dir" ]]; then
+        rm -rf "$download_dir"
+    fi
     if [[ -n "$active_tmp_backup" ]]; then
         run_root rm -rf "$active_tmp_backup" 2>/dev/null || true
     fi
     if [[ -n "$active_tmp_latest" ]]; then
         run_root rm -f "$active_tmp_latest" 2>/dev/null || true
+    fi
+}
+
+stage_release() {
+    local arch release_page tag archive base
+    if [[ "$(uname -s)" != Linux ]]; then
+        echo "error: daer requires Linux" >&2
+        return 1
+    fi
+    arch="$(uname -m)"
+    case "$arch" in
+        x86_64|aarch64) ;;
+        *)
+            echo "error: no prebuilt release for $arch" >&2
+            return 1
+            ;;
+    esac
+
+    local releases="https://github.com/ming2k/daer/releases"
+    local -a fetch=(curl -fsSL --proto '=https' --connect-timeout 15 --max-time 300)
+    release_page="$("${fetch[@]}" -o /dev/null -w '%{url_effective}' "$releases/latest")"
+    tag="${release_page#"$releases/tag/"}"
+    if [[ ! "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+        echo "error: could not resolve the latest stable daer release" >&2
+        return 1
+    fi
+
+    archive="daer-${tag#v}-$arch-linux-gnu.tar.gz"
+    base="$releases/download/$tag"
+    download_dir="$(mktemp -d)"
+    echo "==> downloading daer $tag ($arch)"
+    "${fetch[@]}" -o "$download_dir/$archive" "$base/$archive"
+    "${fetch[@]}" -o "$download_dir/SHA256SUMS" "$base/SHA256SUMS"
+    (
+        cd "$download_dir"
+        if ! awk -v archive="$archive" '$2 == archive { print; matches++ } END { exit matches != 1 }' \
+            SHA256SUMS > archive.sha256; then
+            echo "error: expected one SHA256SUMS entry for $archive" >&2
+            exit 1
+        fi
+        sha256sum --check --strict archive.sha256
+        umask 022
+        tar --no-same-owner --no-same-permissions -xzf "$archive" -C "$active_stage"
+    )
+    "$active_stage/usr/bin/daer" version
+}
+
+install_release_config() {
+    local config="${install_root}/etc/daer/config.toml"
+    run_root mkdir -p "${install_root}/var/lib/daer/rules"
+    if ! run_root test -e "$config" && ! run_root test -L "$config"; then
+        run_root cp -n --preserve=mode "$download_dir/config.toml" "$config"
     fi
 }
 
@@ -151,6 +207,7 @@ backup_existing() {
 
     while IFS= read -r -d '' src; do
         rel="${src#"$stage/"}"
+        [[ "$rel" == usr/* ]] || continue
         if run_root test -f "${install_root}/${rel}"; then
             existing+=("$rel")
         fi
@@ -322,6 +379,7 @@ rollback() {
 
 main() {
     trap cleanup_on_exit EXIT
+    local release=0
 
     case "${1:-}" in
         -h|--help)
@@ -344,6 +402,13 @@ main() {
             rollback "${2:-latest}"
             exit 0
             ;;
+        --release)
+            if [[ "$#" -ne 1 ]]; then
+                echo "error: --release takes no arguments" >&2
+                exit 2
+            fi
+            release=1
+            ;;
         "")
             ;;
         *)
@@ -360,32 +425,42 @@ main() {
         exit 2
     fi
 
-    cd "$root"
-
-    echo "==> building release binaries"
-    cargo build --release --locked -p daer-cli -p daer-drb --bins
-
-    echo "==> building the kernel datapath object"
-    cargo run --locked --package xtask -- ebpf
-
-    echo "==> staging the install tree"
-    # Stage as you, never as root: the staging binary is a build artifact, and a compromised
-    # `target/` must not execute as root. `cargo xtask install` still owns the file list.
     active_stage="$(mktemp -d)"
-    target/debug/xtask install --prefix /usr --destdir "$active_stage"
+    if (( release )); then
+        stage_release
+        # Host configuration stays outside the rollback snapshot.
+        mv "$active_stage/etc/daer/config.toml" "$download_dir/config.toml"
+    else
+        cd "$(dirname "${BASH_SOURCE[0]}")/.."
+        echo "==> building release binaries"
+        cargo build --release --locked -p daer-cli -p daer-drb --bins
+        echo "==> building the kernel datapath object"
+        cargo run --locked --package xtask -- ebpf
+        echo "==> staging the install tree"
+        target/debug/xtask install --prefix /usr --destdir "$active_stage"
+    fi
 
     prime_sudo
     backup_existing "$active_stage"
     install_from_stage "$active_stage"
+    if (( release )); then
+        install_release_config
+    fi
     reload_systemd
 
-    echo "installed; restart with: sudo systemctl restart daer"
+    echo "installed"
     if [[ -n "$created_backup" ]]; then
         echo "previous version backed up at: $created_backup"
-        echo "to roll back: scripts/install.sh --rollback"
+        echo "to roll back: run the installer with --rollback"
     fi
 }
 
-if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
+if [[ -z "${BASH_SOURCE[0]:-}" ]]; then
+    if (( $# )); then
+        main "$@"
+    else
+        main --release
+    fi
+elif [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
     main "$@"
 fi

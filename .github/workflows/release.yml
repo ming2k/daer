@@ -60,20 +60,8 @@ jobs:
             echo "::error::CHANGELOG.md has no section for ${version}"
             exit 1
           }
-      - name: The packaging plan carries the same version
-        run: |
-          set -euo pipefail
-          version="${{ steps.resolve.outputs.value }}"
-          grep -q "^version = \"${version}\"$" packaging/daer.plan.toml || {
-            echo "::error::packaging/daer.plan.toml names a different version"
-            exit 1
-          }
 
-  # The artifacts are built on the *oldest* glibc the release claims to support. A binary
-  # built on a newer runner links against newer symbol versions, and the failure is not at
-  # build time: the first user on an older distribution gets "GLIBC_2.39 not found".
-  # ubuntu-22.04 is glibc 2.35, which is what the .deb's `Depends: libc6 (>= 2.35)` promises
-  # and what `crates/xtask/src/dist.rs` asserts.
+  # Build on glibc 2.35 to keep the binaries usable on older distributions.
   build:
     name: build ${{ matrix.arch }}
     needs: version
@@ -135,29 +123,33 @@ jobs:
           /tmp/verify/usr/bin/daer version
           /tmp/verify/usr/bin/daer check --config /tmp/verify/etc/daer/config.toml \
             --object /tmp/verify/usr/lib/daer/datapath.bpf.o
-          # The Debian package must be installable metadata, not just an `ar` file.
-          deb="$(ls daer_*.deb)"
-          dpkg-deb --info "$deb" > /dev/null
-          dpkg-deb --extract "$deb" /tmp/verify-deb
-          test -x /tmp/verify-deb/usr/bin/daer
           # `daer version` must name the version the archive is named for.
           /tmp/verify/usr/bin/daer version | grep -F "daer ${{ needs.version.outputs.value }} " \
             || { echo "::error::the built binary's version disagrees with the artifact name"; exit 1; }
-          # Both spellings: the tarballs use `daer-`, the Debian package uses `daer_`.
-          sha256sum daer-* daer_* > "SHA256SUMS-${{ matrix.arch }}"
+          artifacts=("$tarball")
+          if [[ "${{ matrix.arch }}" == x86_64 ]]; then
+            artifacts+=("daer-datapath-${{ needs.version.outputs.value }}-src.tar.gz")
+          fi
+          sha256sum "${artifacts[@]}" > "SHA256SUMS-${{ matrix.arch }}"
       - uses: actions/upload-artifact@v5
         with:
           name: dist-${{ matrix.arch }}
           path: |
-            dist/daer*
+            dist/daer-*-${{ matrix.arch }}-linux-gnu.tar.gz
             dist/SHA256SUMS-*
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v5
+        if: matrix.arch == 'x86_64'
+        with:
+          name: dist-datapath
+          path: dist/daer-datapath-*-src.tar.gz
           if-no-files-found: error
 
   publish:
     # Only a tag publishes. A `workflow_dispatch` run builds and verifies the artifacts and
     # stops there: a release needs a tag to attach to, and creating one implicitly would make
     # "the tag is the version" a claim the run cannot check.
-    if: needs.version.outputs.is_tag == 'true'
+    if: github.event_name == 'push' && needs.version.outputs.is_tag == 'true'
     needs: [build, version]
     runs-on: ubuntu-22.04
     permissions:
@@ -173,13 +165,13 @@ jobs:
           set -euo pipefail
           cd dist
           ls -l
-          cat SHA256SUMS-* | sort -k2 | uniq > SHA256SUMS
+          cat SHA256SUMS-* | sort -k2 > SHA256SUMS
           rm -f SHA256SUMS-*
-          cat SHA256SUMS
+          sha256sum --check --strict SHA256SUMS
       - uses: softprops/action-gh-release@v2
         with:
           files: |
-            dist/daer*
+            dist/daer-*.tar.gz
             dist/SHA256SUMS
           generate_release_notes: true
           draft: false

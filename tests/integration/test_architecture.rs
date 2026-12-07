@@ -141,7 +141,8 @@ fn ci_builds_and_verifies_the_release_artifacts() {
     for needle in [
         "package:",
         "-- dist",
-        "dpkg-deb --info",
+        "tar -C /tmp/install -xzf",
+        "/tmp/install/usr/bin/daer check",
         "usr/lib/daer/datapath.bpf.o",
     ] {
         assert!(
