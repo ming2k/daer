@@ -220,6 +220,22 @@ fn the_datapath_harness_loads_and_threads_each_program() {
              so `check` asserts on a zeroed packet"
         );
     }
+
+    // The two map initialisers `aya` does not write for the caller. Both were missing at once
+    // and only showed up as `check returned 2` on a privileged runner: `entry_call_map`'s
+    // tail-call target leaves `setup` unable to reach the datapath, and an unfilled
+    // `lpm_array_map` slot is `-EFAULT` inside `route_match_lpm`.
+    for needle in ["fill_tail_call_target", "fill_lpm_slots"] {
+        assert!(
+            text.contains(needle) && text.contains("prepare("),
+            "the harness does not prime the maps `LoadAndAssign` used to prime ({needle})"
+        );
+    }
+    assert!(
+        text.contains("entry_call_map"),
+        "no tail-call target is written; 29 cases silently stop redirecting"
+    );
+
     // The negative control: a driver that ignores the write-back must be detectable, or the
     // assertion above is satisfied by any text at all.
     if !driver.contains("built.data") {
@@ -246,9 +262,15 @@ fn the_datapath_harness_loads_and_threads_each_program() {
     assert_eq!(control, ["control"], "the check cannot fail");
 }
 
-/// Records `name` when `body` calls `test_run` without a `load()`.
+/// Records `name` when `body` calls `test_run` in a function that neither loads a program nor
+/// documents that loading is [`prepare`]'s job.
+///
+/// The second limb is what keeps the rule honest after the refactor: `run` no longer calls
+/// `Program::load` itself, because loading every program up front is what makes the tail-call
+/// target storable, so the *file* has to provide a load path that `test_run` can rely on. A
+/// harness that drops both is the defect this gate exists for.
 fn check_driver(name: &str, body: &str, offenders: &mut Vec<String>) {
-    if body.contains("test_run") && !body.contains(".load()") {
+    if body.contains("test_run") && !body.contains(".load()") && !body.contains("prepare(") {
         offenders.push(name.to_owned());
     }
 }

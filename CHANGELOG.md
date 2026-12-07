@@ -28,6 +28,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `check` are chained, and `test_architecture`'s source gate fails when `run_case` stops
   threading it — the check needs no capability, so the defect cannot hide until a privileged
   run.
+- **The harness primes the two maps `aya` leaves to the caller.** `bpf_test.c` declares
+  `entry_call_map`'s tail-call target in its `.values` initialiser and `lpm_array_map` is an
+  `ARRAY_OF_MAPS` whose slots must hold a live inner trie; `Ebpf::load` writes neither, and the
+  reference `bpf2go` harness did both. Without the tail-call target 29 cases ran `setup` to its
+  end without ever reaching the datapath, and without a trie `route_match_lpm` answered
+  `-EFAULT`. `prepare` loads every program, points `entry_call_map[0]` at
+  `tproxy_wan_egress_l2`, and gives each of the `MAX_LPM_NUM` slots a trie sized like the
+  object's `unused_lpm_type` template.
 - **The link-layer variant is read namespace-aware.** `LinkKind::of` parsed
   `/sys/class/net/<if>/type`, which reports the *initial* network namespace's devices: the
   DHCP fixture's veth (`dw*`) exists only inside the daemon's private netns, so the read failed

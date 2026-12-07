@@ -195,6 +195,130 @@ mod tests {
     }
 }
 
+/// Loads every program into the kernel and primes the maps `LoadAndAssign` would have primed.
+///
+/// `aya`'s `Ebpf::load` parses and relocates but leaves two things to the caller that the
+/// reference harness (`bpf2go`'s `LoadAndAssign`) does for it:
+///
+/// 1. **`BPF_PROG_LOAD`** — `test_run` needs a program fd, so each program is loaded here.
+/// 2. **Map initialisers** — `bpf_test.c` declares `entry_call_map`'s tail-call target in its
+///    `.values` initialiser, and `lpm_array_map` is an `ARRAY_OF_MAPS` whose slots must hold a
+///    live inner trie before the datapath can look one up. Neither is written by `Ebpf::load`.
+///
+/// Missing either is invisible until a privileged run: without the tail-call target a case's
+/// `setup` program falls off the end of the tail call, `routing_meta_map` stays zero, and every
+/// `check` that expects a redirect sees `DAER_TC_CONTINUE` instead.
+fn prepare(ebpf: &mut Ebpf) -> Result<(), String> {
+    mark_all_outbounds_alive(ebpf)?;
+    fill_tail_call_target(ebpf)?;
+    fill_lpm_slots(ebpf)?;
+    load_every_program(ebpf)
+}
+
+/// The `PROG_ARRAY` `bpf_test.c` uses to drive a case's `setup` program through the datapath.
+///
+/// It is test-object-only, so it is not in `daer_ebpf::names::map::ALL` — the production
+/// datapath has no tail calls at all. The name is pinned here because
+/// [`fill_tail_call_target`] must write it, and a rename in the C has to fail loudly.
+const ENTRY_CALL_MAP: &str = "entry_call_map";
+
+/// Points `entry_call_map[0]` at the datapath entry the object's `.values` initialiser names.
+///
+/// The initialiser is an ELF `.maps` value, not a relocation `aya` applies: it carries the
+/// *symbol address* of `tproxy_wan_egress_l2`, and only the loader can turn that into a program
+/// fd. The name is pinned rather than discovered because it is what `bpf_test.c` writes, and a
+/// silent change to it must fail this gate instead of quietly disabling 29 cases.
+fn fill_tail_call_target(ebpf: &mut Ebpf) -> Result<(), String> {
+    use aya::maps::ProgramArray;
+    let entry = "tproxy_wan_egress_l2";
+    let target = ebpf
+        .program_mut(entry)
+        .ok_or_else(|| format!("the test object has no {entry} program to tail-call into"))?;
+    let classifier: &mut SchedClassifier = target
+        .try_into()
+        .map_err(|e: aya::programs::ProgramError| format!("{entry} is not a tc classifier: {e}"))?;
+    classifier
+        .load()
+        .map_err(|e| format!("{entry} was rejected by the verifier: {e}"))?;
+    let fd = classifier
+        .fd()
+        .map_err(|e| format!("{entry} has no program fd after loading: {e}"))?
+        .try_clone()
+        .map_err(|e| format!("cannot clone the {entry} program fd: {e}"))?;
+
+    let map = ebpf
+        .map_mut(ENTRY_CALL_MAP)
+        .ok_or_else(|| format!("missing {ENTRY_CALL_MAP}"))?;
+    let mut array: ProgramArray<_> = ProgramArray::try_from(map).map_err(|e| e.to_string())?;
+    // `0` is `BPF_ANY`: create or replace.
+    array
+        .set(0, &fd, 0)
+        .map_err(|e| format!("cannot point entry_call_map[0] at {entry}: {e}"))
+}
+
+/// Gives every `lpm_array_map` slot a live inner trie.
+///
+/// `route_match_lpm` does `bpf_map_lookup_elem(&lpm_array_map, &index)` and treats a `NULL` as
+/// `-EFAULT`, so an unfilled slot makes every `ipset(...)`/`source_ipset(...)` case fail before
+/// it can match. The trie's type, key size and value size must be the ones
+/// `unused_lpm_type` declares, which is what `LpmTrie::create` with those bounds reproduces —
+/// the same construction `daer_ebpf::publish::publish_lpm` uses at runtime.
+fn fill_lpm_slots(ebpf: &mut Ebpf) -> Result<(), String> {
+    use aya::maps::{ArrayOfMaps, IterableMap as _, LpmTrie, MapData};
+
+    let name = daer_ebpf::names::map::LPM_ARRAY;
+    let data = ebpf
+        .map_mut(name)
+        .ok_or_else(|| format!("missing {name}"))?;
+    let mut outer = ArrayOfMaps::<&mut MapData, MapData>::try_from(data)
+        .map_err(|e| format!("{name} is not an array of maps: {e}"))?;
+
+    // `MAX_LPM_NUM` from the C: `ROUTING_EPOCH_SLOT_NUM * MAX_MATCH_SET_LEN + 8`. Every slot is
+    // filled because a case may address any of them, and an empty slot is an `-EFAULT` verdict
+    // rather than a miss.
+    let slots = 2 * u32::try_from(daer_ebpf::abi::MAX_MATCH_SET_LEN).expect("fits a u32") + 8;
+    for index in 0..slots {
+        let trie = LpmTrie::<MapData, [u8; 16], u32>::create(LPM_MAX_ENTRIES, LPM_FLAGS)
+            .map_err(|e| format!("cannot create the trie for {name}[{index}]: {e}"))?;
+        outer
+            .set(index, trie.map(), 0)
+            .map_err(|e| format!("cannot store the trie in {name}[{index}]: {e}"))?;
+    }
+    Ok(())
+}
+
+/// How many prefixes one `lpm_array_map` slot's trie may hold.
+///
+/// The object's `unused_lpm_type` template declares `MAX_LPM_SIZE`; the kernel rejects an inner
+/// map whose bounds are wider than the template's, and a narrower one would silently cap the
+/// cases. It matches `daer_ebpf::publish`'s constant, which is the same template.
+const LPM_MAX_ENTRIES: u32 = 2_048_000;
+/// `BPF_F_NO_PREALLOC`, which the object's template sets.
+const LPM_FLAGS: u32 = u32::from_le_bytes(*b"\x01\0\0\0");
+
+/// Loads every program in the object, so each is addressable by `test_run`.
+fn load_every_program(ebpf: &mut Ebpf) -> Result<(), String> {
+    let names: Vec<String> = ebpf.programs().map(|(name, _)| name.to_owned()).collect();
+    for name in names {
+        let program = ebpf
+            .program_mut(&name)
+            .ok_or_else(|| format!("missing program {name}"))?;
+        let Ok(classifier) = TryInto::<&mut SchedClassifier>::try_into(program) else {
+            // Not every program is a tc classifier (the A/B helpers are not driven by a case),
+            // so only the ones a case can run are required to load here.
+            continue;
+        };
+        // Already loaded by `fill_tail_call_target`; `load` would report `AlreadyLoaded`.
+        if classifier.fd().is_ok() {
+            continue;
+        }
+        classifier
+            .load()
+            .map_err(|e| format!("{name} was rejected by the verifier: {e}"))?;
+    }
+    Ok(())
+}
+
 /// `markAllOutboundsAlive`: an ARRAY map defaults to 0 ("not alive"), so a case that
 /// routes to a user-defined outbound would get `DAER_TC_DROP` before exercising anything.
 fn mark_all_outbounds_alive(ebpf: &mut Ebpf) -> Result<(), String> {
@@ -258,22 +382,24 @@ struct Ran {
     ctx: Vec<u8>,
 }
 
-/// Runs one program over `(data, ctx)`.
+/// Runs one already-loaded program over `(data, ctx)`.
 ///
 /// `data_out` is sized `data.len() + 256 + 2` because the kernel writes back the packet
 /// plus headroom; `aya` requires the buffer to be at least that large.
 ///
-/// The program is loaded here, not at `Ebpf::load`: `aya` parses and relocates the object but
-/// leaves `BPF_PROG_LOAD` to `Program::load`, and `test_run` needs the resulting program fd.
-/// Without this every case failed with `the program is not loaded`, which named no cause. Each
-/// program name is driven by exactly one case, so the load happens once per program.
+/// Loading is [`prepare`]'s job, not this function's: `BPF_PROG_TEST_RUN` needs a program fd,
+/// and `aya`'s `Ebpf::load` does not create one, so the object would otherwise fail every case
+/// with `the program is not loaded`.
 ///
-/// The buffers are returned rather than discarded. `pktgen` builds the packet, `setup` primes
-/// the maps **and may rewrite that packet**, and `check` then asserts on the bytes and the skb
-/// context (`skb->cb[0] == TPROXY_MARK`) it is handed. Dropping the write-back made `check`
-/// read a zeroed packet and return `DAER_TC_DROP` for every case — the same pipeline the
-/// reference harness (`bpf_test.go`, `runBpfProgram`) threads through all three programs.
+/// The write-back buffers are returned rather than discarded. `pktgen` builds the packet,
+/// `setup` primes the maps **and may rewrite that packet**, and `check` then asserts on the
+/// bytes and the skb context (`skb->cb[0] == TPROXY_MARK`) it is handed. Dropping the write-back
+/// made `check` read a zeroed packet and return `DAER_TC_DROP` for every case — the same
+/// pipeline the reference harness (`bpf_test.go`, `runBpfProgram`) threads through all three
+/// programs.
 fn run(ebpf: &mut Ebpf, name: &str, data: &[u8], ctx: &[u8]) -> Result<Ran, String> {
+    // `prepare` is what creates the program fds; running before it returns `NotLoaded` for
+    // every case, which is exactly the failure this harness was in.
     let program = ebpf
         .program_mut(name)
         .ok_or_else(|| format!("missing program {name}"))?;
@@ -281,8 +407,8 @@ fn run(ebpf: &mut Ebpf, name: &str, data: &[u8], ctx: &[u8]) -> Result<Ran, Stri
         .try_into()
         .map_err(|e: aya::programs::ProgramError| format!("{name} is not a tc classifier: {e}"))?;
     classifier
-        .load()
-        .map_err(|e| format!("{name} was rejected by the verifier: {e}"))?;
+        .fd()
+        .map_err(|e| format!("{name} was not loaded by prepare(): {e}"))?;
 
     let mut data_out = vec![0u8; data.len() + 256 + 2];
     let mut ctx_out = vec![0u8; ctx.len()];
@@ -440,7 +566,7 @@ fn every_datapath_case_passes() {
     );
     eprintln!("discovered {} datapath cases", cases.len());
 
-    mark_all_outbounds_alive(&mut ebpf).unwrap_or_else(|error| panic!("{error}"));
+    prepare(&mut ebpf).unwrap_or_else(|error| panic!("{error}"));
 
     let mut failures = Vec::new();
     for case in &cases {
