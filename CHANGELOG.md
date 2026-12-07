@@ -5,6 +5,76 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.8] - 2026-12-07
+
+### Added
+
+- **One interface can carry both the WAN and the LAN role.** A host with a single physical
+  port — a laptop on Wi-Fi, or a router-on-a-stick gateway — can now name the same device in
+  `lan-interface` and `wan-interface`. `daer-config` no longer rejects the overlap, `daer run`
+  no longer re-rejects it after resolving `wan-interface = "auto"`, and
+  `daer-control::datapath::attach` partitions the configured interfaces into disjoint LAN,
+  WAN and Shared roles before attaching. A `Shared` device gets the combined-role hooks
+  (`wan_lan_ingress_l2/l3`, `lan_wan_egress_l2/l3`), which parse each packet once and
+  dispatch WAN-then-LAN or LAN-then-WAN on `DAER_TC_CONTINUE`; the other two roles are
+  attached exactly as before. This is the "explicit attach plan with its own test" the
+  2026-11-14 amendment to ADR-0024 required before the combined hooks could come back.
+- **`scripts/install.sh --release`: a one-line install that actually works.** The script used
+  to open with `cd "$(dirname "${BASH_SOURCE[0]}")/.."` to find the workspace it builds from,
+  so a piped `curl … | bash` — the form the README documents — had no checkout to resolve and
+  could not run. `--release` resolves the newest tag from the GitHub releases redirect,
+  accepts only a `vX.Y.Z` spelling, downloads the `linux-gnu.tar.gz` for the host architecture
+  and `SHA256SUMS` over HTTPS, requires exactly one checksum line for the archive, verifies it
+  with `sha256sum --check --strict`, and extracts it. A configuration the operator already has
+  is preserved across the upgrade, and the backup/rollback snapshot covers the installed
+  `usr/*` set rather than a previous `/etc`. Building from a checkout remains the default for
+  a script that is not piped.
+
+### Changed
+
+- **The Debian package is gone; the tarball and the installer replace it.** `cargo xtask dist`
+  now emits two artifacts instead of three, and the hand-assembled `ar`/`control`/`conffile`
+  code path and its tests are removed. Debian and Ubuntu users install with
+  `scripts/install.sh --release` or `sudo tar -C / -xzf …`; an existing package installation
+  should be removed with `apt remove daer` first so two packagers do not both claim
+  `/usr/bin/daer`. The release workflow publishes only the tarball and the datapath source
+  archive, and its `publish` job is now gated on `github.event_name == 'push'`, so a
+  `workflow_dispatch` dry run cannot reach a step that needs a tag.
+- **`wan-interface = "auto"` overlap is no longer an error.** The previous release rejected a
+  resolved LAN/WAN overlap with "one interface cannot carry both roles in this build". That
+  message no longer describes the datapath, and the case it described is the feature above.
+  A `lan-interface` entry that is empty or repeated is still rejected — the check that guard
+  became, and what its negative control now pins.
+- **The datapath scratch maps are one map.** `pkt_scratch_map`, `parse_ctx_scratch_map`,
+  `route_ctx_scratch_map`, `wan_egress_route_scratch_map` and `conntrack_args_map` are now
+  fields of a single `percpu_scratch_map`, taking the object from 21 maps to 17. No field is
+  shared between subsystems, so the scratch argument is unchanged. `outbound_connectivity_map`
+  moves from `preamble.h` to `state.h` with the rest, and `unused_lpm_type` is renamed
+  `lpm_trie_template`, which is what it is. Generationality is now read from the generated
+  `PER_GENERATION`/`SHARED` sets instead of a hand-maintained match that could drift from
+  `ebpf/abi.toml`.
+- **The vendored `vmlinux.h` is 432 lines instead of 155,998.** The full `bpftool` BTF dump is
+  replaced by a minimal self-contained UAPI + CO-RE header covering only the structs the
+  datapath reads. A host whose kernel layout differs still rebuilds against its own BTF with
+  `build-object.sh`, which runs the real `bpftool btf dump`; `daer check --object` remains the
+  gate that refuses an object the kernel will not accept.
+
+### Fixed
+
+- **A missing verifier guarantee in the CO-RE path is now tested.** `cgroup.h` reads
+  `BPF_CORE_READ(task, mm, arg_start)`, which only relocates if `task_struct` and `mm_struct`
+  keep `preserve_access_index`. Trimming `vmlinux.h` puts that attribute under manual control
+  for the first time, so `core_relocations_are_present_and_apply_to_host_btf` asserts that
+  the host's own `/sys/kernel/btf/vmlinux` relocation actually changes the instruction
+  stream, and `datapath_compiles_for_big_endian_bpfeb` builds the object for `bpfeb`. Both are
+  unprivileged, so a regression fails on a merge rather than on a privileged run.
+- **The C datapath harness is navigable.** `bpf_test.c`/`bpf_test.h` (5,485 lines of cases
+  and helpers) are split into `tests/cases/` and `tests/helpers/`, and `xtask` copies
+  subdirectories recursively instead of special-casing `src/` and `tests/`. The case count is
+  now 60: the three new shared-role cases cover the WAN→LAN and LAN→WAN fall-through and the
+  negative control where an unsupported L4 protocol short-circuits with `DAER_TC_PASS` rather
+  than reaching the LAN redirect.
+
 ## [0.1.7] - 2026-12-07
 
 ### Fixed
