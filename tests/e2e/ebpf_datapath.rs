@@ -248,7 +248,17 @@ fn reset_routing(ebpf: &mut Ebpf) -> Result<(), String> {
     Ok(())
 }
 
-/// Runs one program over `(data, ctx)` and returns its return code.
+/// What one `BPF_PROG_TEST_RUN` invocation produced.
+struct Ran {
+    /// The program's return code.
+    status: u32,
+    /// The packet as the program left it, truncated to what the kernel wrote back.
+    data: Vec<u8>,
+    /// The skb context as the program left it, truncated to what the kernel wrote back.
+    ctx: Vec<u8>,
+}
+
+/// Runs one program over `(data, ctx)`.
 ///
 /// `data_out` is sized `data.len() + 256 + 2` because the kernel writes back the packet
 /// plus headroom; `aya` requires the buffer to be at least that large.
@@ -257,7 +267,13 @@ fn reset_routing(ebpf: &mut Ebpf) -> Result<(), String> {
 /// leaves `BPF_PROG_LOAD` to `Program::load`, and `test_run` needs the resulting program fd.
 /// Without this every case failed with `the program is not loaded`, which named no cause. Each
 /// program name is driven by exactly one case, so the load happens once per program.
-fn run(ebpf: &mut Ebpf, name: &str, data: &[u8], ctx: &[u8]) -> Result<u32, String> {
+///
+/// The buffers are returned rather than discarded. `pktgen` builds the packet, `setup` primes
+/// the maps **and may rewrite that packet**, and `check` then asserts on the bytes and the skb
+/// context (`skb->cb[0] == TPROXY_MARK`) it is handed. Dropping the write-back made `check`
+/// read a zeroed packet and return `DAER_TC_DROP` for every case — the same pipeline the
+/// reference harness (`bpf_test.go`, `runBpfProgram`) threads through all three programs.
+fn run(ebpf: &mut Ebpf, name: &str, data: &[u8], ctx: &[u8]) -> Result<Ran, String> {
     let program = ebpf
         .program_mut(name)
         .ok_or_else(|| format!("missing program {name}"))?;
@@ -280,7 +296,28 @@ fn run(ebpf: &mut Ebpf, name: &str, data: &[u8], ctx: &[u8]) -> Result<u32, Stri
             ..Default::default()
         })
         .map_err(|e| format!("{name} failed to run: {e}"))?;
-    Ok(result.return_value)
+
+    // The kernel reports how much of each buffer it wrote. Using it keeps the packet the
+    // program actually produced: a `pktgen` that shrinks the skb (`bpf_skb_change_tail` to the
+    // 42-byte minimal UDP packet) otherwise hands `check` a buffer of trailing zeros that are
+    // not part of the skb. A reported length of zero means the kernel did not fill the buffer,
+    // so the input length is the only safe bound there.
+    let data_len = match usize::try_from(result.data_size_out) {
+        Ok(0) | Err(_) => data.len(),
+        Ok(len) => len.min(data_out.len()),
+    };
+    let ctx_len = match usize::try_from(result.ctx_size_out) {
+        Ok(0) | Err(_) => ctx.len(),
+        Ok(len) => len.min(ctx_out.len()),
+    };
+    data_out.truncate(data_len);
+    ctx_out.truncate(ctx_len);
+
+    Ok(Ran {
+        status: result.return_value,
+        data: data_out,
+        ctx: ctx_out,
+    })
 }
 
 /// The packet buffer size the previous harness used: 4096 minus the skb headroom.
@@ -290,26 +327,33 @@ const CTX_LEN: usize = 256;
 fn run_case(ebpf: &mut Ebpf, case: &Case) -> Result<(), String> {
     reset_routing(ebpf)?;
 
-    let data = vec![0u8; DATA_LEN];
-    let ctx = vec![0u8; CTX_LEN];
+    let (mut data, mut ctx) = (vec![0u8; DATA_LEN], vec![0u8; CTX_LEN]);
 
-    let status = run(ebpf, &case.role("pktgen"), &data, &ctx)?;
-    if status != 0 {
+    // `pktgen` writes the packet; `setup` reads it and may adjust it (DSCP, the fast-path
+    // tail), so its write-back replaces the buffer rather than being thrown away.
+    let built = run(ebpf, &case.role("pktgen"), &data, &ctx)?;
+    if built.status != 0 {
         return Err(format!(
-            "pktgen_{} returned {status}, expected 0 (the packet could not be built)",
-            case.name
+            "pktgen_{} returned {}, expected 0 (the packet could not be built)",
+            case.name, built.status
         ));
     }
+    data = built.data;
+    ctx = built.ctx;
 
-    let status = run(ebpf, &case.role("setup"), &data, &ctx)?;
+    let primed = run(ebpf, &case.role("setup"), &data, &ctx)?;
+    data = primed.data;
+    ctx = primed.ctx;
+
+    let status = primed.status;
     let mut with_status = status.to_ne_bytes().to_vec();
     with_status.extend_from_slice(&data);
 
     let verdict = run(ebpf, &case.role("check"), &with_status, &ctx)?;
-    if verdict != 0 {
+    if verdict.status != 0 {
         return Err(format!(
-            "check_{} returned {verdict}, expected 0 (the datapath verdict was wrong)",
-            case.name
+            "check_{} returned {}, expected 0 (the datapath verdict was wrong)",
+            case.name, verdict.status
         ));
     }
     Ok(())

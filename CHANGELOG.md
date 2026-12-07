@@ -21,6 +21,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   harness addresses it with `Array`, and `flow_state_maps_use_lru_eviction`'s neighbour
   `the_routing_tables_are_arrays_the_harness_can_address` pins the map type from the compiled
   object, so the mistake is caught by an unprivileged job.
+- **The kernel datapath harness threads the write-back.** `BPF_PROG_TEST_RUN` returns the
+  packet and skb context as the program left them; the harness discarded both, so `check` read
+  a zeroed packet and returned `DAER_TC_DROP` for all 57 cases even after they ran. `run` now
+  returns the write-back (bounded by `data_size_out`/`ctx_size_out`), `pktgen` → `setup` →
+  `check` are chained, and `test_architecture`'s source gate fails when `run_case` stops
+  threading it — the check needs no capability, so the defect cannot hide until a privileged
+  run.
 - **The link-layer variant is read namespace-aware.** `LinkKind::of` parsed
   `/sys/class/net/<if>/type`, which reports the *initial* network namespace's devices: the
   DHCP fixture's veth (`dw*`) exists only inside the daemon's private netns, so the read failed

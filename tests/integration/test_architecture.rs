@@ -159,32 +159,34 @@ fn ci_builds_and_verifies_the_release_artifacts() {
     }
 }
 
-/// A program driven by `BPF_PROG_TEST_RUN` must be loaded first, and the harness must say so.
+/// A program driven by `BPF_PROG_TEST_RUN` must be loaded first, and its write-back must be
+/// threaded through the case, and the harness must say so.
 ///
-/// `Ebpf::load` parses and relocates the object but leaves `BPF_PROG_LOAD` to
-/// `Program::load`; `test_run` then needs the resulting program fd. The kernel-datapath gate
-/// called `test_run` without ever loading, and every one of its 57 cases failed with
-/// `the program is not loaded` — a message that names no cause and, because the job needs
-/// `CAP_BPF`, could only be discovered on a privileged runner.
+/// Two defects only a privileged runner could see, both in this file:
 ///
-/// The gate below reads the harness: every `test_run` call site must be in a function that
-/// also calls `load()`. It is a source check rather than a test of `aya`, because the property
-/// is about how this workspace drives the API and the failure mode is invisible without
-/// privilege.
+/// * `Ebpf::load` parses and relocates the object but leaves `BPF_PROG_LOAD` to
+///   `Program::load`, so `test_run` failed with `the program is not loaded` for all 57 cases;
+/// * `test_run` writes the modified packet and skb context back into the output buffers, and
+///   the harness discarded them. `pktgen` builds the packet, `setup` primes the maps, and
+///   `check` asserts on both — so every `check` read a zeroed packet and returned
+///   `DAER_TC_DROP`.
+///
+/// The gate below reads the harness. It is a source check rather than a test of `aya`, because
+/// the property is about how this workspace drives the API and the failure mode is invisible
+/// without `CAP_BPF`.
 #[test]
-fn the_datapath_harness_loads_a_program_before_driving_it() {
+fn the_datapath_harness_loads_and_threads_each_program() {
     let path = workspace_path("tests/e2e/ebpf_datapath.rs");
     let text = fs::read_to_string(&path).expect("the datapath harness is readable");
 
-    // Split into top-level function bodies by `\nfn ` / `\n    fn ` boundaries. The harness has
-    // few functions, so a line scan is enough and does not need a parser.
     let mut function = String::new();
     let mut function_name = String::from("<file scope>");
-    let mut offenders = Vec::new();
+    let mut load_offenders = Vec::new();
+    let mut thread_offenders = Vec::new();
     for line in text.lines() {
         let trimmed = line.trim_start();
         if trimmed.starts_with("fn ") || trimmed.starts_with("pub fn ") {
-            check_driver(&function_name, &function, &mut offenders);
+            check_driver(&function_name, &function, &mut load_offenders);
             function.clear();
             function_name = trimmed
                 .trim_start_matches("pub ")
@@ -202,15 +204,39 @@ fn the_datapath_harness_loads_a_program_before_driving_it() {
             function.push('\n');
         }
     }
-    check_driver(&function_name, &function, &mut offenders);
+    check_driver(&function_name, &function, &mut load_offenders);
+
+    // The write-back property is about the *case driver*: whoever calls `run` must feed the
+    // returned packet and context to the next program. `run_case` is that caller.
+    let driver = text
+        .split("fn run_case(")
+        .nth(1)
+        .and_then(|rest| rest.split("\n}\n").next())
+        .expect("run_case is the case driver");
+    for needle in ["built.data", "primed.data", "primed.ctx"] {
+        assert!(
+            driver.contains(needle),
+            "`run_case` does not use `{needle}`: the program's write-back is being discarded, \
+             so `check` asserts on a zeroed packet"
+        );
+    }
+    // The negative control: a driver that ignores the write-back must be detectable, or the
+    // assertion above is satisfied by any text at all.
+    if !driver.contains("built.data") {
+        thread_offenders.push("run_case");
+    }
 
     assert!(
-        offenders.is_empty(),
-        "these functions call `test_run` without loading the program first: {offenders:?}"
+        load_offenders.is_empty(),
+        "these functions call `test_run` without loading the program first: {load_offenders:?}"
+    );
+    assert!(
+        thread_offenders.is_empty(),
+        "these functions discard the test-run write-back: {thread_offenders:?}"
     );
 
-    // The negative control: the same check must flag a body that drives a program without
-    // loading it, otherwise a green result above proves nothing.
+    // The negative control for the load check: it must flag a body that drives a program
+    // without loading it, otherwise a green result above proves nothing.
     let mut control = Vec::new();
     check_driver(
         "control",
