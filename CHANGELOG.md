@@ -5,6 +5,67 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.6] - 2026-12-07
+
+### Added
+
+- **`EX_CONFIG` (78) exit status.** A missing configuration file, a TOML syntax error, a
+  schema/semantic validation failure and a routing-lowering failure now exit `78` instead of
+  `1`; transient failures (network fetches, runtime I/O, kernel errors) stay on `1` so
+  `Restart=on-failure` can still retry them. `install/daer.service` sets
+  `RestartPreventExitStatus=78`, so a typo in `/etc/daer/config.toml` stops immediately
+  instead of burning through `StartLimitBurst` and locking out `systemctl restart`. `daer
+  check` classifies the same failures the same way, so the deployment gate and the daemon
+  cannot report a broken configuration with two different statuses.
+- **Install backups and rollback.** `scripts/install.sh` backs up any previously installed
+  artifacts under `/var/lib/daer/backups/<timestamp>` (a `manifest.sha256`, metadata and a
+  relative `latest` symlink), prunes to the newest `DAER_BACKUP_KEEP` (5), and gains
+  `--list-backups` and `--rollback [BACKUP]`. Rollback verifies the manifest and the file set
+  against the backup before touching a live file, and refuses any path outside `usr/`.
+
+### Changed
+
+- **`[[routing.rule]].name` is optional.** When it is set it must still be non-empty and
+  unique; unnamed rules are labelled by index (`rule #0`) in `daer route` and render as
+  `"name": null` in the JSON report. Whether a name is present is part of the canonical policy
+  hash, so adding or removing one is a reload change rather than a silent no-op.
+- **The event-rate contract is a compile-time constant, not a `.rodata` injection point.**
+  `struct daer_event_rate` and the two reserved keys it carried are gone; the window, the
+  reserved keys and the map capacity are `EVENT_RATE_*` macros in the datapath. The two
+  reserved event types (6 and 7) are removed and the remaining types are renumbered —
+  `REDIRECT_UPDATE_FAILED` 8→6, `SYN_REBIND_REROUTED` 9→7, `MAX` 10→8 — with the Rust mirror
+  and `daer_ebpf::telemetry::event_type_name` following.
+- **The vendored BTF tree is one snapshot, not five.** Only the headers the datapath actually
+  includes are kept; `bpf_tracing.h`, `bpf_probe_read.h`, `bpf_timer.h`, `socket_defs.h`,
+  `pkt_cls_defs.h` and the per-architecture `vmlinux-{arm64,riscv,powerpc,loongarch}.h` files
+  are deleted. The misspelled `upai_in6_defs.h` is replaced by a hand-written
+  `uapi_in6_defs.h` that supplies the IPv6 `IPPROTO_*` constants a BTF-derived `vmlinux.h`
+  cannot provide. `vmlinux.h` is the x86_64 snapshot; to build for another architecture, point
+  `DAER_BPF_HEADERS` at a snapshot taken on that architecture.
+- **`daer.example.toml` is a minimal starter**, not the annotated reference. It validates
+  offline with no network access; the field-by-field tables are in
+  [`docs/reference/configuration.md`](docs/reference/configuration.md) and the progressive
+  recipes in the [Configuration Guide](docs/how-to/configuration/index.md).
+- **`cargo xtask install` no longer removes pre-TCX leftovers** (`/usr/bin/daer-cleanup`,
+  `/usr/lib/daer/datapath.o`); those releases are far enough behind that the removal is dead
+  weight in the install path.
+- `.gitattributes` marks `ebpf/kern/headers/**` as `linguist-vendored` and the generated ABI
+  and catalog bindings as `linguist-generated`, so repository statistics describe hand-written
+  code and the header pruning does not distort a diff review.
+
+### Fixed
+
+- **A malformed `log-level` was classified differently by `check` and `run`.** `daer check`
+  exited `1` while `daer run --dry-run` exited `78` for the same configuration, contradicting
+  the new exit-status contract. Both now report a `daer_config::ConfigError`, and a test pins
+  the parity. A TOML syntax error was also flattened into a formatted string by the loader, so
+  the new classifier could not recognise it at all; `load_resolved` now keeps the typed
+  `LoadError` in the `anyhow` chain.
+- **`configuration_errors_exit_with_ex_config_78` was not hermetic.** It inherited the
+  caller's `RUST_LOG`, which deliberately outranks `log-level`; on a machine with `RUST_LOG`
+  exported, `set_log_filter` returned early and the assertion passed without ever exercising
+  the path it claims to test. The test now clears the variable first.
+
 ## [0.1.5] - 2026-11-28
 
 ### Added

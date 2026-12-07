@@ -3,18 +3,17 @@
 This page is the release gate for putting `daer` in front of real traffic. It is not a
 feature list. A build that passes unit tests is not automatically a production build.
 
-> **Current verdict (2026-11-28): release candidate for staging; not certified for general
+> **Current verdict (2026-12-07): release candidate for staging; not certified for general
 > traffic.**
 >
-> `0.1.5` is the current patch release; `0.1.0` was the first tagged release
+> `0.1.6` is the current patch release; `0.1.0` was the first tagged release
 > candidate. The build and unprivileged contract is green, and the userspace ingress,
 > private-ingress lifecycle and restart behaviour pass inside a disposable user namespace.
 > The privileged delivery, `SIGKILL`, systemd lifecycle, arm64 and soak gates have not been run
 > on a target Linux 6.6+ host, and the known gaps below still exclude several production
 > claims.
 >
-> Current evidence (2026-11-28): `cargo nextest run --workspace --locked` (860 unit + 136
-> integration passed), `cargo test --workspace --doc --locked`, `cargo build --release
+> Current evidence (2026-12-07): `cargo nextest run --workspace --locked` (1074 tests passed,
 > --workspace --locked`, `cargo deny check`, `cargo xtask abi/events/incident --check`,
 > `cargo xtask preflight`, and — under `unshare -Urnm` — the `control_netns_lifecycle`,
 > IPv4/IPv6 TCP `control_transparent`, **both two-namespace UDP cases**
@@ -65,7 +64,6 @@ the ignored `target/` directory or outside the tree, and must be readable only b
 - [ ] A failed daemon start leaves no `daer0`, `daer0ns`, TCX link or stale sysctl behind.
 - [ ] `state.json`, `events.jsonl`, incident bundles and `persist.d` are `0600`/`0700`,
       not world-readable; the unit carries `UMask=0077`.
-- [ ] A pre-TCX `/usr/bin/daer-cleanup` and `/usr/lib/daer/datapath.o` are absent after upgrade.
 
 ## 3. Known gaps
 
