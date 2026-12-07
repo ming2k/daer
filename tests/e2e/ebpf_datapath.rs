@@ -209,10 +209,14 @@ mod tests {
 /// `setup` program falls off the end of the tail call, `routing_meta_map` stays zero, and every
 /// `check` that expects a redirect sees `DAER_TC_CONTINUE` instead.
 fn prepare(ebpf: &mut Ebpf) -> Result<(), String> {
+    // Every program is loaded first. `fill_lpm_slots` takes `lpm_array_map` out of the object
+    // for the duration of the insertion, and a program that references a map the object no
+    // longer holds is rejected by the verifier with `fd N is not pointing to valid bpf_map` —
+    // which is what the A/B programs hit when the order was the other way round.
+    load_every_program(ebpf)?;
     mark_all_outbounds_alive(ebpf)?;
     fill_tail_call_target(ebpf)?;
-    fill_lpm_slots(ebpf)?;
-    load_every_program(ebpf)
+    fill_lpm_slots(ebpf)
 }
 
 /// The `PROG_ARRAY` `bpf_test.c` uses to drive a case's `setup` program through the datapath.
