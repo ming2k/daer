@@ -618,8 +618,8 @@ as a failure in the other:
 
 | Command | Question | Depends on |
 | --- | --- | --- |
-| privileged `e2e` kernel filters (`ebpf_kernel::*`, `ebpf_datapath::*`) | does the eBPF object load and behave? | `daer-ebpf` + `clang` |
-| privileged `e2e` ingress filters (`control_transparent*`, `control_netns_lifecycle`, `cli_reload`) | does a redirected flow reach the daemon and come back? | `daer-control`, `daer-cli`, the relay, nftables |
+| `cargo xtask e2e kernel` | does the eBPF object load and behave? | `daer-ebpf` + `clang` |
+| `cargo xtask e2e ingress` | does a redirected flow reach the daemon and come back? | `daer-control`, `daer-cli`, the relay, nftables |
 | `sudo ./scripts/delivery-check.sh --config <site.toml>` | does the real daemon deliver through TCX, and does `SIGKILL` release the host state? | a clean test host, a real node, `root` |
 
 The exact privileged commands are in

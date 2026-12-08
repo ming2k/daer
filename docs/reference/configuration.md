@@ -345,6 +345,11 @@ A subscription link cannot carry a detour (it is another panel's format), so a
 subscription-wide `detour` is declared here. The target may be an inline node or another
 subscription node. A per-node chain is written on a structured `[[node]]` instead.
 
+Every node imported from a `[[subscription]]` is assigned a canonical Unicode-safe kebab-case
+identifier in the reserved `@<sub_name>:<slug>` namespace (for example `@superman:japan-vip-01`;
+collisions within the same subscription receive `-2`, `-3`, … suffixes). Hand-written `[[node]]`
+and `[[subscription]]` names cannot contain whitespace or `@`, `:`, `/` (ADR-0058).
+
 An inline `[[node]]` is still written as a structured table, and `daer check` names any field
 it cannot honour.
 
@@ -374,7 +379,8 @@ An election is the **routing target** and the rule that elects one node from its
 | `name` | string | Required | Unique election name; routing rules and `routing.default` reference this name. It cannot shadow a built-in outbound or a group name. |
 | `group` | string | — | Candidate pool. Exactly one of `group`/`node` is required. |
 | `node` | string | — | A singleton candidate set. Exactly one of `group`/`node` is required. |
-| `type` | string | Required | `"manual"` (node input only), `"random"`, `"min"`, `"min-avg10"`, `"min-moving-avg"`. |
+| `type` | string | Required | `"manual"` (fixed `node`, or `group` selection pool), `"random"`, `"min"`, `"min-avg10"`, `"min-moving-avg"`. |
+| `default` | string | unset | Configured default candidate for `type = "manual"` with a `group` input (ADR-0057). Used when no persisted runtime selection exists or when the cached node disappears; falls back to the first candidate if unset or absent. Rejected on non-`manual` or singleton `node` elections. |
 | `mode` | string | `"server"` | `"server"` probes the node's own server port (cheap liveness); `"url"` requests a URL **through** the node and measures the end-to-end path. |
 | `url` | string | unset | Required when `mode = "url"`; rejected when `mode = "server"`. |
 | `method` | string | `"HEAD"` | HTTP method for a URL probe: `HEAD` or `GET`. |
@@ -386,8 +392,8 @@ An election is the **routing target** and the rule that elects one node from its
 | `cooldown` | duration | `"30s"` | How long a passively cooled-down candidate is skipped before being retried (`"0s"` disables passive cooldown). Cleared early by a successful dial or healthy probe. If every candidate is cooling, selection falls back to the best one rather than refusing all flows. |
 
 A **manual** election is never scheduled for probing, so it rejects all probe keys; use
-`daer probe node` for on-demand measurement. Probe settings belong to the election that
-consumes them; there is no global probe-default table.
+`daer probe election <ELECTION>` or `daer probe node` for on-demand measurement. Probe settings
+belong to the election that consumes them; there is no global probe-default table.
 
 ```toml
 [[group]]
@@ -402,10 +408,12 @@ mode = "url"
 url = "https://www.gstatic.com/generate_204"
 ```
 
-The output is always at most one node. `manual` with a `node` input is a fixed choice;
-`manual` with a `group` input is rejected — a runtime `daer elect <election> <node>` is the
-way to pin one candidate of a group. `url` mode establishes the proxy session and asks the
-URL through it; `server` mode only proves the server port is reachable.
+The output is always at most one node. `manual` with a `node` input is a fixed singleton;
+`manual` with a `group` input is a manual selection pool resolved via the three-tier chain
+`persisted runtime cache (daer elect) -> configured default -> first candidate` (ADR-0057).
+Automatic policies (`min*`, `random`) also accept runtime overrides via `daer elect` and return
+to their configured rule on `daer elect <election> --reset`. `url` mode establishes the proxy
+session and asks the URL through it; `server` mode only proves the server port is reachable.
 
 ---
 

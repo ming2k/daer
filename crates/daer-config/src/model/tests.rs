@@ -304,6 +304,15 @@ fn structured_node_from_link_converts_real_world_links() {
         }
         other => panic!("unexpected variant: {other:?}"),
     }
+
+    let hy2_mport =
+        "hysteria2://secret-hy2@hy2.example.com:443?sni=sni.example.com&mport=35000-39000#hop";
+    match StructuredNode::from_link(hy2_mport).expect("converts hysteria2 mport link") {
+        StructuredNode::Hysteria2(hy2) => {
+            assert_eq!(hy2.ports.ranges, vec![(35000, 39000)]);
+        }
+        other => panic!("unexpected variant: {other:?}"),
+    }
 }
 
 #[test]

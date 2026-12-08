@@ -223,7 +223,12 @@ async fn serve_one(mut stream: tokio::net::UnixStream, generations: &daer_contro
                         persisted = true,
                         "election reset"
                     );
-                    ok(json!({"election": election, "reset": true}))
+                    let effective = router.node_identity(&election).map(|id| id.node);
+                    ok(json!({
+                        "election": election,
+                        "reset": true,
+                        "effective": effective,
+                    }))
                 }
                 Err(message) => {
                     daer_observe::warn!(
@@ -400,6 +405,303 @@ pub fn remove_socket() {
     let _ = std::fs::remove_file(socket_path());
 }
 
+/// Lists all live elections when `daer elect` is invoked without arguments.
+pub async fn list_elections(json: bool) -> anyhow::Result<()> {
+    let value = query("elections").await?;
+    if json {
+        println!("{}", serde_json::to_string_pretty(&value)?);
+        return Ok(());
+    }
+    let style = crate::table::Style::detect();
+    let mut table = crate::table::Table::new([
+        "ELECTION",
+        "INPUT",
+        "TYPE",
+        "CANDS",
+        "MODE",
+        "EFFECTIVE",
+        "HEALTH",
+    ])
+    .with_align([
+        crate::table::Align::Left,
+        crate::table::Align::Left,
+        crate::table::Align::Left,
+        crate::table::Align::Right,
+        crate::table::Align::Left,
+        crate::table::Align::Left,
+        crate::table::Align::Left,
+    ]);
+    let elections = value
+        .get("elections")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    if elections.is_empty() {
+        println!("no live elections");
+        return Ok(());
+    }
+    for entry in &elections {
+        let name = entry.get("name").and_then(Value::as_str).unwrap_or("-");
+        let input = entry.get("input").and_then(Value::as_str).unwrap_or("-");
+        let kind = entry.get("kind").and_then(Value::as_str).unwrap_or("-");
+        let cands = entry.get("candidates").and_then(Value::as_u64).unwrap_or(0);
+        let pinned = entry.get("pinned").and_then(Value::as_str);
+        let default_node = entry.get("default").and_then(Value::as_str);
+        let effective_opt = entry.get("effective").and_then(Value::as_str);
+        let effective = effective_opt.unwrap_or("-");
+        let mode =
+            crate::status::election_mode_badge(kind, pinned, default_node, effective_opt, style);
+        table.push_row([
+            style.bold(name),
+            input.to_owned(),
+            kind.to_owned(),
+            cands.to_string(),
+            mode,
+            effective.to_owned(),
+            crate::status::styled_health_text(entry.get("health"), style),
+        ]);
+    }
+    print!("{}", table.render(style));
+    println!(
+        "{}",
+        style.dim(
+            "Hint: run `daer elect <ELECTION>` to list candidates, or `daer elect <ELECTION> <NODE|#>` to pin."
+        )
+    );
+    Ok(())
+}
+
+/// Fetches the ordered candidate list for `election` from the live daemon views.
+async fn election_candidates(
+    election_name: &str,
+) -> anyhow::Result<(Value, Vec<String>, Vec<Value>)> {
+    let elections_val = query("elections").await?;
+    let election = elections_val
+        .get("elections")
+        .and_then(Value::as_array)
+        .and_then(|arr| {
+            arr.iter()
+                .find(|e| e.get("name").and_then(Value::as_str) == Some(election_name))
+        })
+        .cloned()
+        .ok_or_else(|| {
+            let known: Vec<&str> = elections_val
+                .get("elections")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(|e| e.get("name").and_then(Value::as_str))
+                .collect();
+            anyhow::anyhow!(
+                "election {election_name:?} is not declared; available elections: {}",
+                if known.is_empty() {
+                    "<none>".to_owned()
+                } else {
+                    known.join(", ")
+                }
+            )
+        })?;
+
+    let input = election
+        .get("input")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let candidates: Vec<String> = if let Some(group_name) = input.strip_prefix("group:") {
+        let groups_val = query("groups").await?;
+        groups_val
+            .get("groups")
+            .and_then(Value::as_array)
+            .and_then(|arr| {
+                arr.iter()
+                    .find(|g| g.get("name").and_then(Value::as_str) == Some(group_name))
+            })
+            .and_then(|g| g.get("candidates"))
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .map(str::to_owned)
+            .collect()
+    } else if let Some(node_name) = input.strip_prefix("node:") {
+        vec![node_name.to_owned()]
+    } else {
+        Vec::new()
+    };
+
+    let nodes_val = query("nodes").await?;
+    let nodes = nodes_val
+        .get("nodes")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+
+    Ok((election, candidates, nodes))
+}
+
+/// Lists all candidate nodes of one election (`daer elect <ELECTION>`).
+pub async fn list_candidates(election_name: &str, json: bool) -> anyhow::Result<()> {
+    let (election, candidates, nodes) = election_candidates(election_name).await?;
+    let pinned = election.get("pinned").and_then(Value::as_str);
+    let default_node = election.get("default").and_then(Value::as_str);
+    let effective = election.get("effective").and_then(Value::as_str);
+    let kind = election.get("kind").and_then(Value::as_str).unwrap_or("-");
+
+    if json {
+        let items: Vec<Value> = candidates
+            .iter()
+            .enumerate()
+            .map(|(idx, name)| {
+                let meta = nodes
+                    .iter()
+                    .find(|n| n.get("node").and_then(Value::as_str) == Some(name.as_str()));
+                json!({
+                    "index": idx + 1,
+                    "node": name,
+                    "protocol": meta.and_then(|m| m.get("protocol")).and_then(Value::as_str),
+                    "default": default_node == Some(name.as_str()),
+                    "pinned": pinned == Some(name.as_str()),
+                    "effective": effective == Some(name.as_str()),
+                    "health": meta.and_then(|m| m.get("health")),
+                })
+            })
+            .collect();
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&json!({
+                "election": election_name,
+                "kind": kind,
+                "default": default_node,
+                "pinned": pinned,
+                "effective": effective,
+                "candidates": items,
+            }))?
+        );
+        return Ok(());
+    }
+
+    let style = crate::table::Style::detect();
+    let mode_badge = match (kind, pinned, default_node) {
+        ("manual", Some(node), _) => style.yellow(&format!("★ cached -> {node}")),
+        ("manual", None, Some(def)) if effective == Some(def) => {
+            style.cyan(&format!("● default -> {def}"))
+        }
+        ("manual", None, Some(def)) => style.yellow(&format!(
+            "⚠ default {def} missing; fallback -> {}",
+            effective.unwrap_or("-")
+        )),
+        ("manual", None, None) => {
+            style.dim(&format!("manual (first -> {})", effective.unwrap_or("-")))
+        }
+        (_, Some(node), _) => style.yellow(&format!("★ override -> {node}")),
+        (_, None, _) => style.dim(&format!("auto ({kind})")),
+    };
+    println!(
+        "{} {}  {}",
+        style.bold("election:"),
+        style.bold_cyan(election_name),
+        mode_badge
+    );
+    if candidates.is_empty() {
+        println!("  (no candidate nodes)");
+        return Ok(());
+    }
+    println!();
+
+    let mut table = crate::table::Table::new(["#", "NODE", "SUB", "PROTO", "HEALTH", "STATE"])
+        .with_align([
+            crate::table::Align::Right,
+            crate::table::Align::Left,
+            crate::table::Align::Left,
+            crate::table::Align::Left,
+            crate::table::Align::Left,
+            crate::table::Align::Left,
+        ]);
+
+    for (idx, name) in candidates.iter().enumerate() {
+        let meta = nodes
+            .iter()
+            .find(|n| n.get("node").and_then(Value::as_str) == Some(name.as_str()));
+        let (sub, short_name) = match daer_primitives::node_id::split_subscription_node(name) {
+            Some((s, rest)) => (format!("@{s}"), rest.to_owned()),
+            None => ("-".to_owned(), name.clone()),
+        };
+        let proto = meta
+            .and_then(|m| m.get("protocol"))
+            .and_then(Value::as_str)
+            .unwrap_or("-");
+        let is_default = default_node == Some(name.as_str());
+        let state = if pinned == Some(name.as_str()) {
+            let label = if kind == "manual" {
+                "★ cached"
+            } else {
+                "★ override"
+            };
+            if is_default {
+                style.yellow(&format!("{label} (default)"))
+            } else {
+                style.yellow(label)
+            }
+        } else if effective == Some(name.as_str()) {
+            if is_default {
+                style.green("● active (default)")
+            } else {
+                style.green("● active")
+            }
+        } else if is_default {
+            style.dim("default")
+        } else {
+            String::new()
+        };
+        table.push_row([
+            (idx + 1).to_string(),
+            short_name,
+            sub,
+            proto.to_owned(),
+            crate::status::styled_health_text(meta.and_then(|m| m.get("health")), style),
+            state,
+        ]);
+    }
+    print!("{}", table.render(style));
+    let reset_desc = if kind == "manual" { "default" } else { "auto" };
+    println!(
+        "{}",
+        style.dim(&format!(
+            "Hint: select with `daer elect {election_name} <#|NODE>`, benchmark with `daer probe election {election_name} --sort`, or reset to {reset_desc} with `daer elect {election_name} --reset`."
+        ))
+    );
+    Ok(())
+}
+
+/// Resolves a user-supplied selector (exact name, 1-based index, unambiguous slug after `@sub:`,
+/// or unique case-insensitive substring) against an election's candidate list.
+pub(crate) fn resolve_candidate_selector(
+    selector: &str,
+    candidates: &[String],
+) -> anyhow::Result<String> {
+    match daer_primitives::node_id::resolve_selector(selector, candidates, true) {
+        Ok(idx) => Ok(candidates[idx].clone()),
+        Err(daer_primitives::node_id::SelectorError::NotFound) => anyhow::bail!(
+            "node {selector:?} did not match any candidate; run `daer elect <ELECTION>` to list candidates"
+        ),
+        Err(daer_primitives::node_id::SelectorError::Ambiguous(matches)) => {
+            let preview: Vec<&str> = matches.iter().take(8).map(String::as_str).collect();
+            anyhow::bail!(
+                "selector {selector:?} is ambiguous ({} matches): {}",
+                matches.len(),
+                preview.join(", ")
+            )
+        }
+    }
+}
+
+/// Resolves `selector` against the live election's candidates (supporting `#index`,
+/// short subscription node names, and unique substrings) and pins the election.
+pub async fn elect_smart(election_name: &str, selector: &str) -> anyhow::Result<Value> {
+    let (_, candidates, _) = election_candidates(election_name).await?;
+    let resolved = resolve_candidate_selector(selector, &candidates)?;
+    elect(election_name, &resolved).await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -484,5 +786,33 @@ mod tests {
             std::env::remove_var("DAER_ADMIN_SOCKET");
             std::env::remove_var("DAER_ELECTION_STATE");
         }
+    }
+
+    #[test]
+    fn candidate_selector_resolves_index_suffix_and_rejects_ambiguity() {
+        let candidates = vec![
+            "@superman:us-vip-01".to_owned(),
+            "@superman:us-vip-02".to_owned(),
+            "@superman:japan-vip-01".to_owned(),
+            "@superman:singapore-vip".to_owned(),
+        ];
+        assert_eq!(
+            resolve_candidate_selector("@superman:us-vip-01", &candidates).unwrap(),
+            "@superman:us-vip-01"
+        );
+        assert_eq!(
+            resolve_candidate_selector("3", &candidates).unwrap(),
+            "@superman:japan-vip-01"
+        );
+        assert_eq!(
+            resolve_candidate_selector("japan-vip-01", &candidates).unwrap(),
+            "@superman:japan-vip-01"
+        );
+        assert_eq!(
+            resolve_candidate_selector("singapore", &candidates).unwrap(),
+            "@superman:singapore-vip"
+        );
+        assert!(resolve_candidate_selector("us-vip", &candidates).is_err());
+        assert!(resolve_candidate_selector("nonexistent", &candidates).is_err());
     }
 }

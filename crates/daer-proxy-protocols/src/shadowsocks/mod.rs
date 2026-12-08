@@ -11,8 +11,7 @@ pub mod v2;
 
 pub use cipher::{Cipher, CipherError, DecryptError, ShadowSocksError};
 pub use connector::{
-    ShadowSocksConnector, ShadowSocksDatagramConnector, decode_base64, encode_address,
-    split_authority,
+    ShadowSocksConnector, ShadowSocksDatagramConnector, encode_address, split_authority,
 };
 pub use link::{Link, decode_base64_bytes, decode_base64_string, is_shadowsocks};
 pub use v1::{Opener, SaltReplayFilter, Sealer, ShadowSocksStream};

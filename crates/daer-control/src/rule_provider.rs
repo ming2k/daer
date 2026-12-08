@@ -61,12 +61,6 @@ pub struct ResolvedRuleProvider {
 }
 
 impl ResolvedRuleProvider {
-    /// Compatibility accessor for the rule provider name.
-    #[must_use]
-    pub fn tag(&self) -> &str {
-        &self.name
-    }
-
     #[must_use]
     pub fn is_usable(&self) -> bool {
         self.error.is_none()
@@ -145,14 +139,6 @@ pub struct ProviderScheduleEntry {
     pub name: String,
     /// The declared cadence, always strictly positive.
     pub interval: Duration,
-}
-
-impl ProviderScheduleEntry {
-    /// Compatibility accessor for the provider name.
-    #[must_use]
-    pub fn tag(&self) -> &str {
-        &self.name
-    }
 }
 
 impl ProviderSchedule {
@@ -430,7 +416,7 @@ async fn fetch_http_provider(
                 cache_file.display()
             ))
         }
-        Ok(daer_outbound::subscription::FetchOutcome::Updated { bytes, etag }) => {
+        Ok(daer_outbound::subscription::FetchOutcome::Updated { bytes, etag, .. }) => {
             let set = match format {
                 ProviderFormat::Drb => DrbSet::decode(&bytes).map_err(|e| e.to_string())?,
                 ProviderFormat::Text => {
@@ -486,12 +472,6 @@ pub struct RefreshedProvider {
 }
 
 impl RefreshedProvider {
-    /// Compatibility accessor for the provider name.
-    #[must_use]
-    pub fn tag(&self) -> &str {
-        &self.name
-    }
-
     /// Whether this refresh should cause a routing generation swap.
     #[must_use]
     pub fn requires_swap(&self) -> bool {

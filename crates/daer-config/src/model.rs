@@ -284,8 +284,8 @@ impl Default for ProbeSettings {
 #[cfg_attr(feature = "schema", derive(JsonSchema))]
 #[serde(rename_all = "kebab-case")]
 pub enum ElectionKind {
-    /// The input must be a node; the election returns that node or fails when it is
-    /// not usable.
+    /// Manual selection: either a singleton `node` or a `group` pool with optional
+    /// `default` and persistent runtime selection via `daer elect` (ADR-0057).
     Manual,
     /// Pick a random alive node.
     #[default]
@@ -337,6 +337,12 @@ pub struct Election {
     /// The selection rule.
     #[serde(rename = "type")]
     pub kind: ElectionKind,
+    /// Configured default candidate for `type = "manual"` with `group`.
+    ///
+    /// Used when no runtime selection cache exists (or when the cached node disappeared).
+    /// Falls back to the first candidate in the group if unset or absent (ADR-0057).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default: Option<String>,
     /// The probe this election asks the health scheduler to run. Absent fields use
     /// [`ProbeSettings::default`]; there is no global defaults table.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -587,14 +593,6 @@ pub struct Subscription {
     pub detour: Option<String>,
 }
 
-impl Subscription {
-    /// Compatibility accessor for the subscription name.
-    #[must_use]
-    pub fn tag(&self) -> Option<&str> {
-        self.name.as_deref()
-    }
-}
-
 impl<'de> Deserialize<'de> for Subscription {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         #[derive(Deserialize)]
@@ -653,14 +651,6 @@ pub struct RuleProvider {
     pub interval: Option<TimeSpan>,
 }
 
-impl RuleProvider {
-    /// Compatibility accessor for the rule provider name.
-    #[must_use]
-    pub fn tag(&self) -> &str {
-        &self.name
-    }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(JsonSchema))]
 #[serde(rename_all = "kebab-case")]
@@ -707,12 +697,6 @@ impl Node {
         self.name.as_deref()
     }
 
-    /// Compatibility accessor for the node name.
-    #[must_use]
-    pub fn tag(&self) -> Option<&str> {
-        self.name()
-    }
-
     /// Creates a node with an optional name and an endpoint.
     pub fn new(name: Option<String>, endpoint: NodeEndpoint) -> Self {
         Self {
@@ -743,21 +727,10 @@ impl Node {
         Self::new(name, endpoint)
     }
 
-    /// Alias for `from_endpoint`.
-    pub fn from_structured(structured: NodeEndpoint) -> Self {
-        Self::from_endpoint(structured)
-    }
-
     /// The subscription name `sub(...)` / `subtag(...)` matches against, or `""` for an inline node.
     #[must_use]
     pub fn subscription_name(&self) -> &str {
         self.subscription.as_deref().unwrap_or("")
-    }
-
-    /// Compatibility alias for `subscription_name`.
-    #[must_use]
-    pub fn subscription_tag(&self) -> &str {
-        self.subscription_name()
     }
 
     /// Default name for this node when name is omitted.
@@ -1084,13 +1057,7 @@ impl NodeEndpoint {
         }
     }
 
-    /// Compatibility accessor for the node name.
-    #[must_use]
-    pub fn tag(&self) -> Option<&str> {
-        self.name()
-    }
-
-    /// Default name for this node when tag is omitted.
+    /// Default name for this node when name is omitted.
     #[must_use]
     pub fn default_name(&self) -> String {
         match self {

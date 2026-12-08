@@ -195,11 +195,21 @@ fn the_object_loads_and_verifies() { /* ... */ }
 
 A bare `#[ignore]` fails `test_architecture::every_ignored_test_names_its_prerequisite`.
 
-There is no project-specific runner script. The privileged cases are ordinary tests in
-`tests/e2e/`; they skip with a `skipped: ` line when the host cannot supply the capability.
-The privileged CI jobs run the `e2e` binary as root and fail if that line appears, because a
-suite that skips is not coverage (ADR-0007). The exact job commands are in
-`.github/workflows/ci.yml`; locally, select the same tests with the binary directly:
+There is no project-specific shell runner script. Locally, `cargo xtask e2e [kernel|ingress|all]`
+builds the binaries as your normal user and runs only the compiled `e2e` binary via `sudo` with
+the exact same filters and `skipped: ` failure gate that `.github/workflows/ci.yml` uses. The
+`ingress` gate runs inside an isolated `unshare --net --mount` sandbox (with private `/run/netns`
+and `/run/daer` tmpfs mounts, a namespace-local `sysfs`, and `cgroup2` at `/sys/fs/cgroup`), so
+active host firewalls (e.g. `nftables` `input` drop policies) and a running `daer.service` do not
+interfere with or get mutated by the tests:
+
+```sh
+cargo xtask e2e kernel   # verifier, TCX, cgroup v2 pname hooks, and in-kernel datapath cases
+cargo xtask e2e ingress  # transparent TCP/UDP4/UDP6, private ingress lifecycle, DHCP, cli_live, SIGHUP
+cargo xtask e2e          # both gates in order
+```
+
+The underlying raw commands (the exact equivalent of the privileged CI jobs) are:
 
 ```sh
 cargo build -p daer-cli --bin daer

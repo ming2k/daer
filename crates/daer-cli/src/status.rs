@@ -15,6 +15,8 @@ use std::path::{Path, PathBuf};
 
 use anyhow::Context as _;
 
+use crate::table::{Align, Style, Table};
+
 /// The daemon's read-only Unix socket.
 pub const SOCKET_PATH: &str = "/run/daer/control.sock";
 
@@ -32,6 +34,8 @@ pub struct StatusOptions {
     pub flow: Option<String>,
     /// A focused live view: `nodes`, `groups`, or `elections`.
     pub view: Option<&'static str>,
+    /// Optional subscription filter for `--nodes`.
+    pub sub: Option<String>,
 }
 
 /// One snapshot and where it came from.
@@ -68,7 +72,7 @@ pub async fn run(options: StatusOptions) -> anyhow::Result<()> {
         return print_flow(&flow);
     }
     if let Some(view) = options.view {
-        return print_view(view, options.json).await;
+        return print_view(view, options.sub.as_deref(), options.json).await;
     }
     let snapshot = read_snapshot().await?;
 
@@ -184,76 +188,175 @@ fn print_flow(flow: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
-async fn print_view(view: &str, json: bool) -> anyhow::Result<()> {
+async fn print_view(view: &str, sub_filter: Option<&str>, json: bool) -> anyhow::Result<()> {
     let value = crate::control::query(view).await?;
     if json {
+        if view == "nodes"
+            && let Some(sub) = sub_filter
+        {
+            let sub = sub.strip_prefix('@').unwrap_or(sub);
+            let filtered: Vec<serde_json::Value> = value
+                .get("nodes")
+                .and_then(serde_json::Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter(|n| {
+                    n.get("node")
+                        .and_then(serde_json::Value::as_str)
+                        .and_then(daer_primitives::node_id::split_subscription_node)
+                        .is_some_and(|(s, _)| s == sub)
+                })
+                .cloned()
+                .collect();
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&serde_json::json!({ "nodes": filtered }))?
+            );
+            return Ok(());
+        }
         println!("{}", serde_json::to_string_pretty(&value)?);
         return Ok(());
     }
+    let style = Style::detect();
     match view {
         "nodes" => {
-            println!("NODE\tGROUP\tPROTO\tUDP\tSECURITY\tELECTED_BY\tHEALTH");
+            let sub_target = sub_filter.map(|s| s.strip_prefix('@').unwrap_or(s));
+            let mut table = Table::new([
+                "NODE",
+                "GROUP",
+                "PROTO",
+                "UDP",
+                "SECURITY",
+                "ELECTED BY",
+                "HEALTH",
+            ]);
             for node in value
                 .get("nodes")
                 .and_then(serde_json::Value::as_array)
                 .into_iter()
                 .flatten()
             {
-                println!(
-                    "{}\t{}\t{}\t{}\t{}\t{}\t{}",
-                    text(node, "node"),
+                let name = text(node, "node");
+                if let Some(target) = sub_target
+                    && !daer_primitives::node_id::split_subscription_node(&name)
+                        .is_some_and(|(s, _)| s == target)
+                {
+                    continue;
+                }
+                let udp = if node
+                    .get("udp")
+                    .and_then(serde_json::Value::as_bool)
+                    .unwrap_or(false)
+                {
+                    style.green("yes")
+                } else {
+                    style.dim("no")
+                };
+                let elected = node
+                    .get("elected_by")
+                    .and_then(serde_json::Value::as_str)
+                    .map_or_else(|| style.dim("-"), |e| style.cyan(&format!("● {e}")));
+                table.push_row([
+                    name,
                     text_or_dash(node, "group"),
                     text(node, "protocol"),
-                    node.get("udp")
-                        .and_then(serde_json::Value::as_bool)
-                        .unwrap_or(false),
+                    udp,
                     value_text(node.get("security")),
-                    text_or_dash(node, "elected_by"),
-                    health_text(node.get("health")),
-                );
+                    elected,
+                    styled_health_text(node.get("health"), style),
+                ]);
+            }
+            if table.is_empty() {
+                if let Some(sub) = sub_filter {
+                    println!("no live nodes matching subscription {sub:?}");
+                } else {
+                    println!("no live nodes");
+                }
+            } else {
+                print!("{}", table.render(style));
             }
         }
         "groups" => {
-            println!("GROUP\tCANDIDATES\tELECTIONS");
+            let mut table = Table::new(["GROUP", "CANDIDATES", "ELECTIONS"]).with_align([
+                Align::Left,
+                Align::Right,
+                Align::Left,
+            ]);
             for group in value
                 .get("groups")
                 .and_then(serde_json::Value::as_array)
                 .into_iter()
                 .flatten()
             {
-                println!(
-                    "{}\t{}\t{}",
+                table.push_row([
                     text(group, "name"),
                     group
                         .get("candidates")
                         .and_then(serde_json::Value::as_array)
-                        .map_or(0, Vec::len),
+                        .map_or(0, Vec::len)
+                        .to_string(),
                     join(group.get("elections")),
-                );
+                ]);
+            }
+            if table.is_empty() {
+                println!("no live groups");
+            } else {
+                print!("{}", table.render(style));
             }
         }
         "elections" => {
-            println!("ELECTION\tINPUT\tTYPE\tCANDIDATES\tPINNED\tEFFECTIVE\tHEALTH\tPROBE");
+            let mut table = Table::new([
+                "ELECTION",
+                "INPUT",
+                "TYPE",
+                "CANDS",
+                "MODE",
+                "EFFECTIVE",
+                "HEALTH",
+                "PROBE",
+            ])
+            .with_align([
+                Align::Left,
+                Align::Left,
+                Align::Left,
+                Align::Right,
+                Align::Left,
+                Align::Left,
+                Align::Left,
+                Align::Left,
+            ]);
             for election in value
                 .get("elections")
                 .and_then(serde_json::Value::as_array)
                 .into_iter()
                 .flatten()
             {
-                println!(
-                    "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
-                    text(election, "name"),
+                let kind = text(election, "kind");
+                let pinned = election.get("pinned").and_then(serde_json::Value::as_str);
+                let default_node = election.get("default").and_then(serde_json::Value::as_str);
+                let effective = election
+                    .get("effective")
+                    .and_then(serde_json::Value::as_str);
+                let mode = election_mode_badge(&kind, pinned, default_node, effective, style);
+                table.push_row([
+                    style.bold(&text(election, "name")),
                     text(election, "input"),
                     text(election, "kind"),
                     election
                         .get("candidates")
                         .and_then(serde_json::Value::as_u64)
-                        .unwrap_or(0),
-                    text_or_dash(election, "pinned"),
+                        .unwrap_or(0)
+                        .to_string(),
+                    mode,
                     text_or_dash(election, "effective"),
-                    health_text(election.get("health")),
+                    styled_health_text(election.get("health"), style),
                     probe_text(election.get("probe")),
-                );
+                ]);
+            }
+            if table.is_empty() {
+                println!("no live elections");
+            } else {
+                print!("{}", table.render(style));
             }
         }
         other => anyhow::bail!("unknown status view {other:?}"),
@@ -312,19 +415,43 @@ fn probe_text(probe: Option<&serde_json::Value>) -> String {
     }
 }
 
-fn health_text(health: Option<&serde_json::Value>) -> String {
+pub(crate) fn election_mode_badge(
+    kind: &str,
+    pinned: Option<&str>,
+    default_node: Option<&str>,
+    effective: Option<&str>,
+    style: Style,
+) -> String {
+    if kind == "manual" {
+        if pinned.is_some() {
+            style.yellow("★ cached")
+        } else if default_node.is_some() && default_node == effective {
+            style.cyan("● default")
+        } else if default_node.is_some() {
+            style.yellow("⚠ fallback")
+        } else {
+            style.dim("manual")
+        }
+    } else if pinned.is_some() {
+        style.yellow("★ override")
+    } else {
+        style.dim("auto")
+    }
+}
+
+pub(crate) fn styled_health_text(health: Option<&serde_json::Value>, style: Style) -> String {
     let Some(health) = health else {
-        return "unknown".to_owned();
+        return style.dim("○ unknown");
     };
     let alive = health
         .get("alive")
         .and_then(serde_json::Value::as_bool)
         .unwrap_or(false);
     match health.get("latency_us").and_then(serde_json::Value::as_u64) {
-        Some(micros) if alive => format!("alive {:.1}ms", micros as f64 / 1000.0),
-        Some(_) => "dead".to_owned(),
-        None if alive => "alive".to_owned(),
-        None => "unknown".to_owned(),
+        Some(micros) if alive => style.green(&format!("● {:.1}ms", micros as f64 / 1000.0)),
+        Some(_) => style.red("✕ dead"),
+        None if alive => style.green("● alive"),
+        None => style.dim("○ unknown"),
     }
 }
 

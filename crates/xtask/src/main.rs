@@ -10,6 +10,7 @@
 //!     events    - Generates the diagnostic event catalog (ADR-0040)
 //!     incident  - Validates the post-bug incident records
 //!     ebpf      - Compiles the eBPF C datapath into target/ebpf/datapath.bpf.o
+//!     e2e       - Builds unprivileged and runs privileged E2E gates via sudo (kernel|ingress|all)
 //!     schema    - Prints or writes (--write) the published JSON schema
 //!     preflight - Validates the built object with `daer check` (no capability)
 //!     install   - Installs binaries, datapath and unit (--prefix/--destdir)
@@ -20,6 +21,7 @@
 
 mod abi;
 mod dist;
+mod e2e;
 mod events;
 mod incident;
 
@@ -525,6 +527,14 @@ fn main() {
             let build_tests = args.any(|a| a == "--tests");
             build_ebpf(build_tests);
         }
+        Some("e2e") => {
+            let root = workspace_root();
+            let rest: Vec<String> = args.collect();
+            if let Err(error) = e2e::run(&root, &rest) {
+                eprintln!("error: {error}");
+                std::process::exit(1);
+            }
+        }
         Some("schema") => {
             let write = args.any(|a| a == "--write" || a == "-w");
             generate_schema(write);
@@ -602,6 +612,9 @@ fn main() {
             println!("    cargo xtask incident           Validate the post-bug incident records");
             println!(
                 "    cargo xtask ebpf [--tests]     Compile eBPF C datapath (and the test object)"
+            );
+            println!(
+                "    cargo xtask e2e [kernel|ingress|all]  Build as user and run privileged E2E gates via sudo"
             );
             println!("    cargo xtask schema [--write]   Print or update daer.schema.json");
             println!(
@@ -1006,6 +1019,148 @@ mod tests {
         assert!(
             backup_root.join("latest").join("manifest.sha256").is_file(),
             "latest symlink must remain valid after pruning"
+        );
+
+        fs::remove_dir_all(&work).expect("remove fake workspace");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn install_release_config_sets_0640_and_preserves_existing_config() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let script = workspace_root().join("scripts/install.sh");
+        let work = temporary_root();
+        let install_root = work.join("live_root");
+        let download_dir = work.join("download");
+        fs::create_dir_all(&install_root).expect("create live root");
+        fs::create_dir_all(&download_dir).expect("create download dir");
+
+        let staged_config = download_dir.join("config.toml");
+        fs::write(&staged_config, "schema = 6\nwan-interface = \"auto\"\n")
+            .expect("write staged config");
+        // Reproduce `stage_release`'s `umask 022` + `--no-same-permissions` extraction mode.
+        fs::set_permissions(&staged_config, fs::Permissions::from_mode(0o644))
+            .expect("chmod staged config 0644");
+
+        let run_install_config = || {
+            Command::new("bash")
+                .arg("-c")
+                .arg(r#"source "$1"; download_dir="$2"; install_release_config"#)
+                .arg("_")
+                .arg(&script)
+                .arg(&download_dir)
+                .env("DAER_INSTALL_ROOT", &install_root)
+                .env("DAER_NO_SUDO", "1")
+                .output()
+                .expect("run install_release_config")
+        };
+
+        let first = run_install_config();
+        assert!(
+            first.status.success(),
+            "fresh install_release_config failed: {}",
+            String::from_utf8_lossy(&first.stderr)
+        );
+        let live_config = install_root.join("etc/daer/config.toml");
+        let mode = fs::metadata(&live_config)
+            .expect("stat live config")
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(
+            mode, 0o640,
+            "freshly installed config.toml must be 0640, not world-readable"
+        );
+
+        // Upgrade must preserve operator's existing configuration.
+        fs::write(&live_config, "# operator custom config\n").expect("customize config");
+        let second = run_install_config();
+        assert!(
+            second.status.success(),
+            "upgrade install_release_config failed: {}",
+            String::from_utf8_lossy(&second.stderr)
+        );
+        assert_eq!(
+            fs::read_to_string(&live_config).expect("read preserved config"),
+            "# operator custom config\n",
+            "install_release_config must not overwrite an existing config.toml"
+        );
+
+        fs::remove_dir_all(&work).expect("remove fake workspace");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn post_install_hardening_removes_legacy_artifacts_and_tightens_secret_dirs() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let script = workspace_root().join("scripts/install.sh");
+        let work = temporary_root();
+        let install_root = work.join("live_root");
+
+        let legacy_cleanup = install_root.join("usr/bin/daer-cleanup");
+        let legacy_obj = install_root.join("usr/lib/daer/datapath.o");
+        let persist_file = install_root.join("etc/daer/persist.d/sub.links");
+        let incident_file = install_root.join("var/lib/daer/incidents/inc.json");
+        let run_state = install_root.join("run/daer/state.json");
+        let rules_file = install_root.join("var/lib/daer/rules/custom.rules");
+
+        for p in [
+            &legacy_cleanup,
+            &legacy_obj,
+            &persist_file,
+            &incident_file,
+            &run_state,
+            &rules_file,
+        ] {
+            fs::create_dir_all(p.parent().expect("parent")).expect("mkdir");
+            fs::write(p, "fixture").expect("write fixture");
+            fs::set_permissions(p, fs::Permissions::from_mode(0o644)).expect("chmod 0644");
+        }
+        for d in [
+            install_root.join("etc/daer/persist.d"),
+            install_root.join("var/lib/daer/incidents"),
+            install_root.join("run/daer"),
+            install_root.join("var/lib/daer/rules"),
+        ] {
+            fs::set_permissions(&d, fs::Permissions::from_mode(0o755)).expect("chmod 0755");
+        }
+
+        let out = Command::new("bash")
+            .arg("-c")
+            .arg(r#"source "$1"; post_install_hardening"#)
+            .arg("_")
+            .arg(&script)
+            .env("DAER_INSTALL_ROOT", &install_root)
+            .env("DAER_NO_SUDO", "1")
+            .output()
+            .expect("run post_install_hardening");
+        assert!(
+            out.status.success(),
+            "post_install_hardening failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+
+        assert!(!legacy_cleanup.exists(), "daer-cleanup must be removed");
+        assert!(!legacy_obj.exists(), "legacy datapath.o must be removed");
+        for secret in [&persist_file, &incident_file, &run_state] {
+            let mode = fs::metadata(secret)
+                .expect("stat secret")
+                .permissions()
+                .mode()
+                & 0o077;
+            assert_eq!(mode, 0, "{} must have go-rwx cleared", secret.display());
+        }
+        // Negative control: operator-managed rules under /var/lib/daer/rules must not be touched.
+        let rules_mode = fs::metadata(&rules_file)
+            .expect("stat rules")
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(
+            rules_mode, 0o644,
+            "operator rules under /var/lib/daer/rules must remain untouched"
         );
 
         fs::remove_dir_all(&work).expect("remove fake workspace");

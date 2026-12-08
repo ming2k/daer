@@ -284,12 +284,6 @@ impl Property {
         }
     }
 
-    /// Compatibility accessor for the subscription name.
-    #[must_use]
-    pub fn subscription_tag(&self) -> &str {
-        &self.subscription_name
-    }
-
     /// The subscription name this node was loaded from, or `""`.
     #[must_use]
     pub fn subscription_name(&self) -> &str {
@@ -506,7 +500,7 @@ mod tests {
         assert_eq!(property.address, "1.2.3.4:1080");
         assert!(property.udp);
         assert_eq!(property.subscription_name, "sub");
-        assert_eq!(property.subscription_tag(), "sub");
+        assert_eq!(property.subscription_name(), "sub");
 
         let property = Property::from_link("web", "http://proxy.example:8080", "");
         assert_eq!(property.protocol, Protocol::Http);

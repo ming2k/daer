@@ -296,16 +296,6 @@ fn check_elections(config: &Config) -> Result<(), ConfigError> {
                         format!("election {:?} names unknown group {group:?}", election.name),
                     ));
                 }
-                if election.kind == ElectionKind::Manual {
-                    return Err(ConfigError::new(
-                        "election.type",
-                        format!(
-                            "election {:?} is manual but its input is a group; a manual election \
-                             must name a node input, or use `daer elect` for a runtime override",
-                            election.name
-                        ),
-                    ));
-                }
             }
             (None, Some(_)) => {}
             (Some(_), Some(_)) => {
@@ -330,8 +320,37 @@ fn check_elections(config: &Config) -> Result<(), ConfigError> {
             }
         }
 
+        if let Some(default_node) = &election.default {
+            if election.kind != ElectionKind::Manual {
+                return Err(ConfigError::new(
+                    "election.default",
+                    format!(
+                        "election {:?} sets `default`, which only applies to type = \"manual\" \
+                         with a `group` input",
+                        election.name
+                    ),
+                ));
+            }
+            if election.group.is_none() {
+                return Err(ConfigError::new(
+                    "election.default",
+                    format!(
+                        "election {:?} sets `default` on a singleton `node` election; `node` \
+                         already names the single candidate",
+                        election.name
+                    ),
+                ));
+            }
+            if default_node.trim().is_empty() {
+                return Err(ConfigError::new(
+                    "election.default",
+                    format!("election {:?}: `default` must not be empty", election.name),
+                ));
+            }
+        }
+
         // A manual election is never scheduled for probing: the scheduler skips it, and
-        // `daer probe node` is the on-demand path for a pinned node. Accepting probe
+        // `daer probe election` / `daer probe node` is the on-demand path. Accepting probe
         // settings here would create keys that cannot take effect (ADR-0006).
         let has_probe_settings = election.mode.is_some()
             || election.url.is_some()
@@ -663,7 +682,26 @@ fn check_endpoints(config: &Config) -> Result<(), ConfigError> {
             ));
         }
     }
+    let mut sub_names = BTreeSet::new();
     for subscription in &config.subscription {
+        let effective_name = subscription.name.as_deref().unwrap_or("subscription");
+        if let Some(sub_name) = &subscription.name {
+            daer_primitives::node_id::validate_inline_identifier(sub_name).map_err(|reason| {
+                ConfigError::new(
+                    "subscription.name",
+                    format!("subscription {sub_name:?}: {reason}"),
+                )
+            })?;
+        }
+        if !sub_names.insert(effective_name.to_owned()) {
+            return Err(ConfigError::new(
+                "subscription.name",
+                format!(
+                    "duplicate subscription name {effective_name:?}; each subscription owns its \
+                     own `@<name>:` namespace and cache file"
+                ),
+            ));
+        }
         if let Some(detour) = &subscription.detour
             && detour.trim().is_empty()
         {
@@ -712,6 +750,11 @@ fn check_nodes(config: &Config) -> Result<(), ConfigError> {
             .filter(|name| !name.is_empty());
         if let Some(name) = name {
             check_reserved_node_name(name)?;
+            if node.subscription.is_none() {
+                daer_primitives::node_id::validate_inline_identifier(name).map_err(|reason| {
+                    ConfigError::new("node.name", format!("node {name:?}: {reason}"))
+                })?;
+            }
             if !names.insert(name.to_owned()) {
                 return Err(ConfigError::new(
                     "node.name",

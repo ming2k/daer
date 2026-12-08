@@ -14,7 +14,7 @@ use std::time::Duration;
 use tokio::io::AsyncWriteExt;
 use tokio::time::Instant;
 
-use super::link::{Link, decode_base64_bytes, decode_base64_string};
+use super::link::{Link, decode_base64_bytes};
 use super::v1::{Sealer, ShadowSocksDatagramSession, ShadowSocksStream, master_key, write_salt};
 use super::v2::{
     ShadowSocks2022DatagramSession, send_client_handshake as send_client_handshake_2022,
@@ -29,11 +29,6 @@ pub mod atyp {
     pub const IPV4: u8 = 1;
     pub const DOMAIN: u8 = 3;
     pub const IPV6: u8 = 4;
-}
-
-/// Decodes standard or URL-safe base64, with or without padding.
-pub fn decode_base64(text: &str) -> Result<String, String> {
-    decode_base64_string(text)
 }
 
 /// The shadowsocks client connector.

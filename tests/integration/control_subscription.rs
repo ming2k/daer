@@ -126,7 +126,7 @@ async fn a_base64_subscription_becomes_a_node_pool() {
     // derived from its subscription.
     for node in &configuration.node {
         let name = node.name.as_deref().expect("named");
-        assert!(name.starts_with("airport/"), "{name}");
+        assert!(name.starts_with("@airport:"), "{name}");
     }
     // And every fetched link must be one the production parser accepts.
     for node in &configuration.node {

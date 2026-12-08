@@ -77,44 +77,6 @@ pub fn decode_short_id(text: &str) -> Result<Vec<u8>, String> {
 
 /// URL-safe base64 without padding, which is what a `pbk` uses.
 fn decode_base64url(text: &str) -> Result<Vec<u8>, String> {
-    fn value(byte: u8) -> Option<u8> {
-        Some(match byte {
-            b'A'..=b'Z' => byte - b'A',
-            b'a'..=b'z' => byte - b'a' + 26,
-            b'0'..=b'9' => byte - b'0' + 52,
-            b'+' | b'-' => 62,
-            b'/' | b'_' => 63,
-            _ => return None,
-        })
-    }
-
-    let filtered: Vec<u8> = text
-        .bytes()
-        .filter(|byte| *byte != b'=' && !byte.is_ascii_whitespace())
-        .collect();
-    let mut out = Vec::with_capacity(filtered.len() * 3 / 4);
-    for chunk in filtered.chunks(4) {
-        if chunk.len() == 1 {
-            return Err(format!("{text:?} is not base64: a lone trailing byte"));
-        }
-        let mut accumulator = 0u32;
-        for (index, byte) in chunk.iter().enumerate() {
-            let value = value(*byte).ok_or_else(|| {
-                format!(
-                    "{text:?} is not base64: {:?} is not in the alphabet",
-                    *byte as char
-                )
-            })?;
-            accumulator |= u32::from(value) << (18 - 6 * index);
-        }
-        let bytes = accumulator.to_be_bytes();
-        out.push(bytes[1]);
-        if chunk.len() > 2 {
-            out.push(bytes[2]);
-        }
-        if chunk.len() > 3 {
-            out.push(bytes[3]);
-        }
-    }
-    Ok(out)
+    daer_primitives::encoding::decode_base64(text)
+        .ok_or_else(|| format!("{text:?} is not valid base64"))
 }

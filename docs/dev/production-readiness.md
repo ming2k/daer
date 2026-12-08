@@ -3,26 +3,26 @@
 This page is the release gate for putting `daer` in front of real traffic. It is not a
 feature list. A build that passes unit tests is not automatically a production build.
 
-> **Current verdict (2026-12-07): release candidate for staging; not certified for general
+> **Current verdict (2026-12-08): release candidate for staging; not certified for general
 > traffic.**
 >
-> `0.1.6` is the current patch release; `0.1.0` was the first tagged release
+> `0.1.8` is the current patch release; `0.1.0` was the first tagged release
 > candidate. The build and unprivileged contract is green, and the userspace ingress,
 > private-ingress lifecycle and restart behaviour pass inside a disposable user namespace.
 > The privileged delivery, `SIGKILL`, systemd lifecycle, arm64 and soak gates have not been run
 > on a target Linux 6.6+ host, and the known gaps below still exclude several production
 > claims.
 >
-> Current evidence (2026-12-07): `cargo nextest run --workspace --locked` (1074 tests passed,
-> --workspace --locked`, `cargo deny check`, `cargo xtask abi/events/incident --check`,
-> `cargo xtask preflight`, and — under `unshare -Urnm` — the `control_netns_lifecycle`,
-> IPv4/IPv6 TCP `control_transparent`, **both two-namespace UDP cases**
-> (`control_transparent_udp4/6`), `cli_live` and `cli_reload` cases. The kernel gate includes
-> the six cgroup v2 `pname` hooks. `cargo xtask dist` produces the Linux tarball and the
-> datapath source archive, verified byte-for-byte reproducible; the `package` CI job does the
-> same on every push. The two-namespace UDP cases previously failed on every run (INC-0002);
-> they now pass locally under a user namespace, which is not the same as passing as root on a
-> target host.
+> Current evidence (2026-12-08, Linux 7.3.0 x86_64): `cargo nextest run --workspace --locked`,
+> `cargo test --workspace --doc --locked`, `cargo clippy --workspace --all-targets --locked -- -D warnings`,
+> `cargo deny check`, `cargo xtask abi/events/incident --check`, `cargo xtask preflight`,
+> `xray` REALITY & Vision inner-TLS interop, and **`cargo xtask e2e` as real root** (kernel
+> datapath gate: 4/4 passed — 60 in-kernel datapath cases, TCX attach, 6 cgroup v2 `pname` hooks,
+> 18 maps / 20 programs verified; ingress gate in isolated net+mount namespace: 14/14 passed —
+> TCP v4/v6, both two-namespace UDP4/UDP6 cases, private netns lifecycle, DHCP, `cli_live`,
+> `cli_reload`, with zero `skipped: ` lines). `cargo xtask dist` produces the Linux tarball and
+> the datapath source archive, verified byte-for-byte reproducible; the `package` CI job does the
+> same on every push.
 
 ## 1. What "production ready" means
 
@@ -32,8 +32,8 @@ not only on a developer machine.
 | Gate | Command | What it proves |
 | :--- | :--- | :--- |
 | Build and unit contract | `cargo nextest run --workspace` + `cargo fmt --check` + `clippy` | unit/integration/doc tests, test-architecture audit, ABI/event/incident checks, unprivileged preflight |
-| Kernel datapath | privileged `e2e` kernel filters (`ebpf_kernel::*`, `ebpf_datapath::*`; see [Testing §5](testing.md#5-ignored-tests-and-privileged-gates)) | verifier acceptance, TCX and cgroup v2 hook attachment, in-kernel datapath cases |
-| Userspace data path | privileged `e2e` ingress filters (`control_transparent*`, `control_netns_lifecycle`, `cli_reload`; see [Testing §5](testing.md#5-ignored-tests-and-privileged-gates)) | transparent relay, IPv4/IPv6 UDP, private ingress lifecycle, `SIGHUP` reload |
+| Kernel datapath | `cargo xtask e2e kernel` (see [Testing §5](testing.md#5-ignored-tests-and-privileged-gates)) | verifier acceptance, TCX and cgroup v2 hook attachment, in-kernel datapath cases |
+| Userspace data path | `cargo xtask e2e ingress` (see [Testing §5](testing.md#5-ignored-tests-and-privileged-gates)) | transparent relay, IPv4/IPv6 UDP, private ingress lifecycle, DHCP, `cli_live`, `SIGHUP` reload |
 | Real delivery | `sudo scripts/delivery-check.sh --config <site.toml>` | real daemon, real TCX, real node, `example.com` returns 200 |
 | Termination | the same delivery check | `SIGKILL` leaves no TCX link, qdisc, veth, namespace or `daer0` sysctl |
 | Install and lifecycle | `scripts/install.sh`, then repeated `systemctl restart daer` and one `stop`/`start` | the packaged unit starts, reloads, drains, and survives repeated restarts and a stop/start without stale state |
@@ -47,10 +47,10 @@ the ignored `target/` directory or outside the tree, and must be readable only b
 
 ## 2. Mandatory production checklist
 
-- [ ] `cargo nextest run --workspace` and the non-test checks pass on the release commit.
-- [ ] The privileged kernel `e2e` cases pass on the target Linux 6.6+ kernel and print no
+- [x] `cargo nextest run --workspace` and the non-test checks pass on the release commit.
+- [x] The privileged kernel `e2e` cases pass on the target Linux 6.6+ kernel and print no
       `skipped: ` line.
-- [ ] The privileged ingress `e2e` cases pass and print no `skipped: ` line.
+- [x] The privileged ingress `e2e` cases pass and print no `skipped: ` line.
 - [ ] `scripts/delivery-check.sh` prints `TCX delivery: ... returned 200`.
 - [ ] The same run prints the `SIGKILL` line proving no daer-owned network state survives.
 - [ ] TCP, UDP (if required), IPv4 and IPv6 match the intended deployment.

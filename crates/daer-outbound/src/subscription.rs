@@ -85,6 +85,83 @@ impl fmt::Display for SubscriptionError {
 
 impl std::error::Error for SubscriptionError {}
 
+/// Traffic and expiration info parsed from the `subscription-userinfo` HTTP header.
+///
+/// Panels encode this as `upload=<bytes>; download=<bytes>; total=<bytes>; expire=<unix_secs>`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SubscriptionUserInfo {
+    pub upload: Option<u64>,
+    pub download: Option<u64>,
+    pub total: Option<u64>,
+    pub expire: Option<u64>,
+}
+
+impl SubscriptionUserInfo {
+    /// Parses a `subscription-userinfo` header value.
+    #[must_use]
+    pub fn parse(header: &str) -> Option<Self> {
+        let mut info = Self::default();
+        let mut any = false;
+        for part in header.split(';') {
+            let Some((key, value)) = part.trim().split_once('=') else {
+                continue;
+            };
+            let Ok(num) = value.trim().parse::<u64>() else {
+                continue;
+            };
+            match key.trim().to_ascii_lowercase().as_str() {
+                "upload" => {
+                    info.upload = Some(num);
+                    any = true;
+                }
+                "download" => {
+                    info.download = Some(num);
+                    any = true;
+                }
+                "total" => {
+                    info.total = Some(num);
+                    any = true;
+                }
+                "expire" => {
+                    info.expire = Some(num);
+                    any = true;
+                }
+                _ => {}
+            }
+        }
+        any.then_some(info)
+    }
+
+    /// Total bytes used (`upload + download`).
+    #[must_use]
+    pub fn used(&self) -> Option<u64> {
+        match (self.upload, self.download) {
+            (Some(u), Some(d)) => Some(u.saturating_add(d)),
+            (Some(u), None) => Some(u),
+            (None, Some(d)) => Some(d),
+            (None, None) => None,
+        }
+    }
+}
+
+/// Optional metadata carried by a subscription response (body headers or HTTP headers).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SubscriptionMetadata {
+    /// `REMARKS=...` line in the subscription body.
+    pub remarks: Option<String>,
+    /// `STATUS=...` line in the subscription body.
+    pub status: Option<String>,
+    /// Parsed `subscription-userinfo` HTTP response header.
+    pub user_info: Option<SubscriptionUserInfo>,
+}
+
+impl SubscriptionMetadata {
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.remarks.is_none() && self.status.is_none() && self.user_info.is_none()
+    }
+}
+
 /// The decoded contents of one subscription.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Decoded {
@@ -94,6 +171,8 @@ pub struct Decoded {
     /// Entries that were present but could not be understood. Reported, never
     /// silently dropped: a subscription that loses half its nodes must say so.
     pub rejected: Vec<String>,
+    /// Non-node metadata lines (`REMARKS=`, `STATUS=`) and HTTP userinfo.
+    pub metadata: SubscriptionMetadata,
 }
 
 impl Decoded {
@@ -126,8 +205,16 @@ pub async fn fetch(
     timeout: Duration,
     socket_config: SocketConfig,
 ) -> Result<Decoded, SubscriptionError> {
-    let body = fetch_body(url, timeout, socket_config).await?;
-    decode(&body)
+    let outcome = fetch_body_conditional(url, None, timeout, socket_config).await?;
+    let (body, user_info) = match outcome {
+        FetchOutcome::Updated {
+            bytes, user_info, ..
+        } => (bytes, user_info),
+        FetchOutcome::NotModified => (Vec::new(), None),
+    };
+    let mut decoded = decode(&body)?;
+    decoded.metadata.user_info = user_info;
+    Ok(decoded)
 }
 
 /// The outcome of an HTTP fetch that supports ETag conditional requests.
@@ -135,10 +222,11 @@ pub async fn fetch(
 pub enum FetchOutcome {
     /// Server returned HTTP 304 Not Modified.
     NotModified,
-    /// Server returned new body, with optional ETag header.
+    /// Server returned new body, with optional ETag and userinfo headers.
     Updated {
         bytes: Vec<u8>,
         etag: Option<String>,
+        user_info: Option<SubscriptionUserInfo>,
     },
 }
 
@@ -234,6 +322,12 @@ pub async fn fetch_body_conditional(
         .get("etag")
         .and_then(|v| v.to_str().ok())
         .map(str::to_owned);
+    let user_info = response
+        .head
+        .headers
+        .get("subscription-userinfo")
+        .and_then(|v| v.to_str().ok())
+        .and_then(SubscriptionUserInfo::parse);
 
     // Reject on the declared length before reading, when the server told us.
     if let netune::BodyKind::Length(length) = response.head.body
@@ -254,6 +348,7 @@ pub async fn fetch_body_conditional(
     Ok(FetchOutcome::Updated {
         bytes: bytes.to_vec(),
         etag: resp_etag,
+        user_info,
     })
 }
 
@@ -300,10 +395,31 @@ fn preview(body: &[u8]) -> String {
         .collect()
 }
 
+/// Normalizes common real-world subscription link quirks before strict parsing.
+///
+/// In the wild, panels often omit `&fp=` from VLESS REALITY links because mainstream clients
+/// default it to `chrome`.
+#[must_use]
+pub fn normalize_link(url: &str) -> String {
+    let url = url.trim();
+    if url.starts_with("vless://") && url.contains("security=reality") && !url.contains("fp=") {
+        if let Some((before, frag)) = url.split_once('#') {
+            let sep = if before.contains('?') { "&" } else { "?" };
+            format!("{before}{sep}fp=chrome#{frag}")
+        } else {
+            let sep = if url.contains('?') { "&" } else { "?" };
+            format!("{url}{sep}fp=chrome")
+        }
+    } else {
+        url.to_owned()
+    }
+}
+
 /// Parses a body as one link per line.
 fn try_links(text: &str, format: Format) -> Option<Decoded> {
     let mut links = Vec::new();
     let mut rejected = Vec::new();
+    let mut metadata = SubscriptionMetadata::default();
     for line in text.lines() {
         let line = line.trim();
         if line.is_empty() || line.starts_with('#') || line.starts_with("//") {
@@ -311,6 +427,18 @@ fn try_links(text: &str, format: Format) -> Option<Decoded> {
         }
         if looks_like_link(line) {
             links.push(line.to_owned());
+        } else if let Some(value) = line.strip_prefix("REMARKS=") {
+            let trimmed = value.trim();
+            if !trimmed.is_empty() {
+                metadata.remarks = Some(trimmed.to_owned());
+            }
+        } else if let Some(value) = line.strip_prefix("STATUS=") {
+            let trimmed = value.trim();
+            if !trimmed.is_empty() {
+                metadata.status = Some(trimmed.to_owned());
+            }
+        } else if line.starts_with("MAX=") {
+            // Standard SSR/V2Ray subscription limit header; not a node link.
         } else {
             rejected.push(line.to_owned());
         }
@@ -322,6 +450,7 @@ fn try_links(text: &str, format: Format) -> Option<Decoded> {
         format,
         links,
         rejected,
+        metadata,
     })
 }
 
@@ -354,42 +483,8 @@ fn try_base64(text: &str) -> Option<Decoded> {
 }
 
 /// Decodes base64 with either alphabet, with or without padding.
-///
-/// Both alphabets are in use: standard base64 (`+/`) appears in older panels, and
-/// URL-safe (`-_`) in newer ones. Padding is frequently stripped, so it is restored
-/// rather than required.
 pub fn decode_base64(input: &str) -> Option<Vec<u8>> {
-    const STANDARD: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    const URL_SAFE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
-
-    let mut output = Vec::with_capacity(input.len() / 4 * 3 + 3);
-    let mut accum: u32 = 0;
-    let mut bits = 0u32;
-
-    for byte in input.bytes() {
-        let value = match byte {
-            b'A'..=b'Z' => byte - b'A',
-            b'a'..=b'z' => byte - b'a' + 26,
-            b'0'..=b'9' => byte - b'0' + 52,
-            b'+' | b'-' => 62,
-            b'/' | b'_' => 63,
-            b'=' => continue,
-            _ => return None,
-        };
-        accum = (accum << 6) | u32::from(value);
-        bits += 6;
-        if bits >= 8 {
-            bits -= 8;
-            output.push((accum >> bits) as u8);
-            accum &= (1 << bits) - 1;
-        }
-    }
-    // A trailing single character cannot encode a byte; anything else is fine.
-    if bits >= 6 {
-        return None;
-    }
-    let _ = (STANDARD, URL_SAFE);
-    Some(output)
+    daer_primitives::encoding::decode_base64(input)
 }
 
 /// Parses a SIP008 document.
@@ -416,6 +511,7 @@ fn try_sip008(text: &str) -> Option<Decoded> {
         format: Format::Sip008,
         links,
         rejected,
+        metadata: SubscriptionMetadata::default(),
     })
 }
 
@@ -651,6 +747,7 @@ pub async fn resolve(
                     format: Some(decoded.format),
                     links: decoded.links,
                     rejected: decoded.rejected,
+                    metadata: decoded.metadata,
                     error: None,
                     from_cache: false,
                 }
@@ -673,6 +770,7 @@ pub async fn resolve(
                         format: None,
                         links,
                         rejected: Vec::new(),
+                        metadata: SubscriptionMetadata::default(),
                         error: Some(error),
                         from_cache: true,
                     },
@@ -682,6 +780,7 @@ pub async fn resolve(
                         format: None,
                         links: Vec::new(),
                         rejected: Vec::new(),
+                        metadata: SubscriptionMetadata::default(),
                         error: Some(error),
                         from_cache: false,
                     },
@@ -702,6 +801,8 @@ pub struct ResolvedSubscription {
     pub format: Option<Format>,
     pub links: Vec<String>,
     pub rejected: Vec<String>,
+    /// Optional metadata reported by the subscription endpoint.
+    pub metadata: SubscriptionMetadata,
     /// Set when the fetch failed, even if a cache rescued the node list.
     pub error: Option<SubscriptionError>,
     /// True when the links came from the cache rather than this fetch.
@@ -709,12 +810,6 @@ pub struct ResolvedSubscription {
 }
 
 impl ResolvedSubscription {
-    /// Compatibility accessor for the subscription name.
-    #[must_use]
-    pub fn tag(&self) -> &str {
-        &self.name
-    }
-
     #[must_use]
     pub fn is_usable(&self) -> bool {
         !self.links.is_empty()
@@ -913,12 +1008,39 @@ mod tests {
             format: Some(Format::Base64),
             links: vec!["ss://a@1.2.3.4:8388".to_owned()],
             rejected: Vec::new(),
+            metadata: SubscriptionMetadata::default(),
             error: Some(SubscriptionError::Fetch("connection refused".to_owned())),
             from_cache: false,
         };
         let rendered = entry.to_string();
         assert!(rendered.contains("sub"), "{rendered}");
         assert!(!rendered.contains("http"), "{rendered}");
+    }
+
+    #[test]
+    fn metadata_headers_are_captured_not_rejected() {
+        let body = "REMARKS=Monthly Plan\nSTATUS=Traffic: 50 GiB/100 GiB\nMAX=10\n\nss://a@1.2.3.4:8388#one\n";
+        let decoded = decode(body.as_bytes()).expect("decodes");
+        assert_eq!(decoded.links.len(), 1);
+        assert!(decoded.rejected.is_empty(), "{:?}", decoded.rejected);
+        assert_eq!(decoded.metadata.remarks.as_deref(), Some("Monthly Plan"));
+        assert_eq!(
+            decoded.metadata.status.as_deref(),
+            Some("Traffic: 50 GiB/100 GiB")
+        );
+    }
+
+    #[test]
+    fn parses_subscription_userinfo_header() {
+        let parsed =
+            SubscriptionUserInfo::parse("upload=100;download=200;total=1000;expire=1802448528")
+                .expect("parses");
+        assert_eq!(parsed.upload, Some(100));
+        assert_eq!(parsed.download, Some(200));
+        assert_eq!(parsed.used(), Some(300));
+        assert_eq!(parsed.total, Some(1000));
+        assert_eq!(parsed.expire, Some(1802448528));
+        assert!(SubscriptionUserInfo::parse("invalid").is_none());
     }
 
     fn base64_standard(input: &[u8]) -> String {

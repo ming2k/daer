@@ -237,6 +237,13 @@
             "null"
           ]
         },
+        "default": {
+          "description": "Configured default candidate for `type = \"manual\"` with `group`.\n\nUsed when no runtime selection cache exists (or when the cached node disappeared).\nFalls back to the first candidate in the group if unset or absent (ADR-0057).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "failure-threshold": {
           "description": "Consecutive dial failures before entering passive cooldown (`0` disables cooldown).",
           "type": [
@@ -333,7 +340,7 @@
       "description": "How an election selects one node from its input.",
       "oneOf": [
         {
-          "description": "The input must be a node; the election returns that node or fails when it is\nnot usable.",
+          "description": "Manual selection: either a singleton `node` or a `group` pool with optional\n`default` and persistent runtime selection via `daer elect` (ADR-0057).",
           "type": "string",
           "const": "manual"
         },

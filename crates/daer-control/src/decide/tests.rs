@@ -756,3 +756,109 @@ default = "proxy"
         Some("dead".to_owned())
     );
 }
+
+#[test]
+fn manual_group_election_follows_three_tier_fallback_cache_default_first() {
+    let config_toml = r#"
+schema = 6
+
+[[node]]
+name = "n1"
+type = "socks5"
+server = "127.0.0.1"
+port = 1081
+
+[[node]]
+name = "n2"
+type = "socks5"
+server = "127.0.0.1"
+port = 1082
+
+[[node]]
+name = "n3"
+type = "socks5"
+server = "127.0.0.1"
+port = 1083
+
+[[group]]
+name = "pool"
+
+[[election]]
+name = "proxy"
+group = "pool"
+type = "manual"
+default = "n2"
+
+[[election]]
+name = "fixed"
+node = "n1"
+type = "manual"
+
+[routing]
+default = "proxy"
+"#;
+
+    let config = daer_config::toml_config::load_str(config_toml).expect("config loads");
+    let overrides = Arc::new(crate::ElectionOverrides::memory());
+    let options = RouterOptions::default().with_overrides(Arc::clone(&overrides));
+    let router = Router::new(&config, GenerationId::new(1), &options).expect("router builds");
+    assert!(router.warnings().is_empty(), "{:?}", router.warnings());
+
+    // Tier 2: without runtime cache, configured `default` wins over first candidate.
+    assert_eq!(
+        router.node_identity("proxy").map(|n| n.node),
+        Some("n2".to_owned())
+    );
+    let view = router.elections();
+    let proxy_view = view.iter().find(|e| e.name == "proxy").expect("proxy view");
+    assert_eq!(proxy_view.default.as_deref(), Some("n2"));
+    assert_eq!(proxy_view.pinned, None);
+    assert_eq!(proxy_view.effective.as_deref(), Some("n2"));
+
+    // Tier 1: runtime cache overrides `default`.
+    router.elect("proxy", "n3").expect("elects n3");
+    assert_eq!(
+        router.node_identity("proxy").map(|n| n.node),
+        Some("n3".to_owned())
+    );
+
+    // Reset clears cache and falls back to Tier 2 (`default`).
+    router.reset_election("proxy").expect("resets");
+    assert_eq!(
+        router.node_identity("proxy").map(|n| n.node),
+        Some("n2".to_owned())
+    );
+
+    // Stale cache (node disappeared on reload) is pruned and falls back to Tier 2 (`default`).
+    overrides.set("proxy", "gone-node").expect("sets stale");
+    assert_eq!(
+        router.node_identity("proxy").map(|n| n.node),
+        Some("n2".to_owned())
+    );
+    router.reconcile_overrides();
+    assert_eq!(overrides.get("proxy"), None);
+
+    // Singleton manual+node rejects switching.
+    let err = router
+        .elect("fixed", "n1")
+        .expect_err("singleton manual election cannot be switched");
+    assert!(err.contains("fixed single-node manual election"), "{err}");
+
+    // Tier 3: missing `default` emits warning and falls back to the first candidate (`n1`).
+    let mut missing_default = config.clone();
+    missing_default.election[0].default = Some("nonexistent".to_owned());
+    let router_missing =
+        Router::new(&missing_default, GenerationId::new(2), &options).expect("router builds");
+    assert!(
+        router_missing
+            .warnings()
+            .iter()
+            .any(|w| w.contains("nonexistent") && w.contains("falling back")),
+        "{:?}",
+        router_missing.warnings()
+    );
+    assert_eq!(
+        router_missing.node_identity("proxy").map(|n| n.node),
+        Some("n1".to_owned())
+    );
+}

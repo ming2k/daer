@@ -20,6 +20,7 @@ fn an_unknown_http_method_is_rejected() {
         group: None,
         node: Some("n".to_owned()),
         kind: crate::model::ElectionKind::Min,
+        default: None,
         mode: None,
         url: None,
         method: Some("BREW".to_owned()),
@@ -42,6 +43,7 @@ fn an_election_url_mode_requires_a_url() {
         group: None,
         node: Some("n".to_owned()),
         kind: crate::model::ElectionKind::Min,
+        default: None,
         mode: Some(crate::model::ProbeMode::Url),
         url: None,
         method: None,
@@ -64,6 +66,7 @@ fn a_server_mode_election_cannot_carry_a_url() {
         group: None,
         node: Some("n".to_owned()),
         kind: crate::model::ElectionKind::Min,
+        default: None,
         mode: Some(crate::model::ProbeMode::Server),
         url: Some("https://example.com/".to_owned()),
         method: None,
@@ -86,6 +89,7 @@ fn a_latency_election_cannot_disable_probing() {
         group: None,
         node: Some("n".to_owned()),
         kind: crate::model::ElectionKind::Min,
+        default: None,
         mode: None,
         url: None,
         method: None,
@@ -108,6 +112,7 @@ fn a_manual_election_rejects_probe_settings() {
         group: None,
         node: Some("n".to_owned()),
         kind: crate::model::ElectionKind::Manual,
+        default: None,
         mode: Some(crate::model::ProbeMode::Server),
         url: None,
         method: None,
@@ -131,6 +136,7 @@ fn tolerance_belongs_to_the_moving_average_policy() {
         group: None,
         node: Some("n".to_owned()),
         kind: crate::model::ElectionKind::Min,
+        default: None,
         mode: None,
         url: None,
         method: None,
@@ -151,6 +157,7 @@ fn tolerance_belongs_to_the_moving_average_policy() {
         group: None,
         node: Some("n".to_owned()),
         kind: crate::model::ElectionKind::MinMovingAvg,
+        default: None,
         mode: None,
         url: None,
         method: None,
@@ -448,6 +455,7 @@ fn an_election_action_is_accepted() {
         node: Some("missing".to_owned()),
         group: None,
         kind: crate::model::ElectionKind::Manual,
+        default: None,
         mode: None,
         url: None,
         method: None,
@@ -521,6 +529,7 @@ fn dial_timeout_tcp_keepalive_and_election_cooldown_validation() {
         group: None,
         node: Some("n".to_owned()),
         kind: crate::model::ElectionKind::Manual,
+        default: None,
         mode: None,
         url: None,
         method: None,
@@ -536,5 +545,134 @@ fn dial_timeout_tcp_keepalive_and_election_cooldown_validation() {
             .expect_err("negative cooldown must fail")
             .field,
         "election.cooldown"
+    );
+}
+
+#[test]
+fn manual_group_election_and_default_validation() {
+    let mut base = valid();
+    base.group = vec![crate::model::Group {
+        name: "pool".to_owned(),
+        filters: vec![],
+    }];
+
+    // Manual + group without default is valid.
+    let mut ok_no_default = base.clone();
+    ok_no_default.election = vec![crate::model::Election {
+        name: "proxy".to_owned(),
+        group: Some("pool".to_owned()),
+        node: None,
+        kind: crate::model::ElectionKind::Manual,
+        default: None,
+        mode: None,
+        url: None,
+        method: None,
+        udp_dns: None,
+        interval: None,
+        timeout: None,
+        tolerance: None,
+        failure_threshold: None,
+        cooldown: None,
+    }];
+    normalize(&mut ok_no_default).expect("manual + group without default is valid");
+
+    // Manual + group with default is valid.
+    let mut ok_with_default = ok_no_default.clone();
+    ok_with_default.election[0].default = Some("@sub:hk-01".to_owned());
+    normalize(&mut ok_with_default).expect("manual + group with default is valid");
+
+    // Empty default is rejected.
+    let mut empty_default = ok_no_default.clone();
+    empty_default.election[0].default = Some("   ".to_owned());
+    assert_eq!(
+        normalize(&mut empty_default)
+            .expect_err("empty default must fail")
+            .field,
+        "election.default"
+    );
+
+    // Default on automatic policy is rejected.
+    let mut auto_default = ok_with_default.clone();
+    auto_default.election[0].kind = crate::model::ElectionKind::MinMovingAvg;
+    assert_eq!(
+        normalize(&mut auto_default)
+            .expect_err("automatic election cannot set default")
+            .field,
+        "election.default"
+    );
+
+    // Default on singleton node election is rejected.
+    let mut node_default = base;
+    node_default.election = vec![crate::model::Election {
+        name: "proxy".to_owned(),
+        group: None,
+        node: Some("n1".to_owned()),
+        kind: crate::model::ElectionKind::Manual,
+        default: Some("n1".to_owned()),
+        mode: None,
+        url: None,
+        method: None,
+        udp_dns: None,
+        interval: None,
+        timeout: None,
+        tolerance: None,
+        failure_threshold: None,
+        cooldown: None,
+    }];
+    assert_eq!(
+        normalize(&mut node_default)
+            .expect_err("singleton node election cannot set default")
+            .field,
+        "election.default"
+    );
+}
+
+#[test]
+fn inline_node_and_subscription_names_reject_namespace_chars_and_whitespace() {
+    for bad in ["hk 01", "@superman:hk-01", "sub/hk-01", "a:b"] {
+        let mut cfg = valid();
+        cfg.node = vec![node(bad, None)];
+        assert_eq!(
+            normalize(&mut cfg)
+                .expect_err("bad inline node name must fail")
+                .field,
+            "node.name"
+        );
+    }
+
+    let mut bad_sub = valid();
+    bad_sub.subscription = vec![crate::model::Subscription {
+        name: Some("my:sub".to_owned()),
+        url: "https://example.com/sub".to_owned(),
+        persist: false,
+        detour: None,
+    }];
+    assert_eq!(
+        normalize(&mut bad_sub)
+            .expect_err("bad subscription name must fail")
+            .field,
+        "subscription.name"
+    );
+
+    let mut dup_sub = valid();
+    dup_sub.subscription = vec![
+        crate::model::Subscription {
+            name: Some("panel".to_owned()),
+            url: "https://a.example.com/sub".to_owned(),
+            persist: true,
+            detour: None,
+        },
+        crate::model::Subscription {
+            name: Some("panel".to_owned()),
+            url: "https://b.example.com/sub".to_owned(),
+            persist: true,
+            detour: None,
+        },
+    ];
+    assert_eq!(
+        normalize(&mut dup_sub)
+            .expect_err("duplicate subscription names must fail")
+            .field,
+        "subscription.name"
     );
 }

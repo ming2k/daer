@@ -123,43 +123,8 @@ pub fn decode_base64_string(text: &str) -> Result<String, String> {
 
 /// Decodes standard or URL-safe base64, with or without padding, into raw bytes.
 pub fn decode_base64_bytes(text: &str) -> Result<Vec<u8>, String> {
-    fn value(byte: u8) -> Option<u8> {
-        Some(match byte {
-            b'A'..=b'Z' => byte - b'A',
-            b'a'..=b'z' => byte - b'a' + 26,
-            b'0'..=b'9' => byte - b'0' + 52,
-            b'+' | b'-' => 62,
-            b'/' | b'_' => 63,
-            _ => return None,
-        })
-    }
-
-    let text: Vec<u8> = text.trim().bytes().filter(|byte| *byte != b'=').collect();
-    if text.is_empty() {
-        return Ok(Vec::new());
-    }
-
-    let mut out = Vec::with_capacity(text.len() * 3 / 4);
-    for chunk in text.chunks(4) {
-        if chunk.len() == 1 {
-            return Err("base64: a single trailing character is not a valid group".to_owned());
-        }
-        let mut accumulator = 0u32;
-        for (index, byte) in chunk.iter().enumerate() {
-            let val = value(*byte)
-                .ok_or_else(|| format!("base64: {:?} is not in the alphabet", *byte as char))?;
-            accumulator |= u32::from(val) << (18 - 6 * index);
-        }
-        let bytes = accumulator.to_be_bytes();
-        out.push(bytes[1]);
-        if chunk.len() > 2 {
-            out.push(bytes[2]);
-        }
-        if chunk.len() > 3 {
-            out.push(bytes[3]);
-        }
-    }
-    Ok(out)
+    daer_primitives::encoding::decode_base64(text)
+        .ok_or_else(|| "base64: invalid encoding".to_owned())
 }
 
 /// True when a link is a shadowsocks link.

@@ -14,7 +14,7 @@ group (resource) ──▶ election (selection policy + probe) ──▶ one nod
 ```toml
 [[group]]
 name = "proxy-pool"
-filters = ["sub(panel) && !name(keyword: 'Website')"]
+filters = ["sub(panel) && !name(keyword: 'website')"]
 ```
 
 - Multiple `filters` entries are **OR**-ed.
@@ -56,7 +56,7 @@ url = "https://www.gstatic.com/generate_204"
 
 | `type` | Selection |
 | :--- | :--- |
-| `manual` | One fixed node; requires `node = "..."`. A group input is rejected. |
+| `manual` | Fixed singleton (`node = "..."`) or manual selection pool (`group = "..."` with optional `default = "..."`, resolved via `cache -> default -> first`, ADR-0057). |
 | `random` | Random alive candidate. |
 | `min` | Lowest last measured latency. Reacts fastest to a spike. |
 | `min-avg10` | Lowest average of the last 10 samples. |
@@ -74,17 +74,17 @@ Probe fields belong to the election; absent fields use built-in defaults:
 | `timeout` | `5s` | Per-probe deadline. |
 | `tolerance` | `0s` | Moving-average switch threshold; only valid for `min-moving-avg`, may be negative. |
 
-A `manual` election is never probed and rejects these keys. Use `daer probe node` for an
-on-demand measurement.
+A `manual` election is never probed and rejects these keys. Use `daer probe election <ELECTION>`
+or `daer probe node` for an on-demand measurement.
 
 A latency election should use `mode = "url"`; `server` mode proves the port answers, not that
 the node can carry the flow.
 
 ---
 
-## 3. Single-node elections
+## 3. Manual elections and runtime selection
 
-A group is optional for one node:
+A group is optional for a fixed singleton node:
 
 ```toml
 [[election]]
@@ -93,15 +93,25 @@ node = "local-socks"
 type = "manual"
 ```
 
-`manual` with a group is rejected. To pin one member of a group at runtime, use:
+For a subscription-backed manual selection pool (never auto-switches, with an optional
+`default` fallback):
 
-```bash
-daer elect proxy supermanrex/Netherlands
-daer elect proxy --reset
+```toml
+[[election]]
+name = "proxy"
+group = "proxy-pool"
+type = "manual"
+default = "@panel:japan-vip-01"
 ```
 
-The override is runtime state under `/var/lib/daer/elections.json`, not a second
-configuration file.
+Select or override a candidate at runtime (persisted under `/var/lib/daer/elections.json`,
+automatically falling back to `default` / first candidate if the cached node disappears):
+
+```bash
+daer elect proxy
+daer elect proxy @panel:netherlands
+daer elect proxy --reset
+```
 
 ---
 
@@ -115,7 +125,7 @@ persist = true
 
 [[group]]
 name = "auto"
-filters = ["sub(panel) && !name(keyword: 'Website')"]
+filters = ["sub(panel) && !name(keyword: 'website')"]
 
 [[election]]
 name = "proxy"

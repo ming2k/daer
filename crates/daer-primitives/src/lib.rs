@@ -4,7 +4,9 @@
 //! need, keeping the dependency graph acyclic and free of heavy dependencies.
 
 pub mod consts;
+pub mod encoding;
 pub mod net;
+pub mod node_id;
 
 pub use consts::{DEFAULT_SOCKET_MARK, SelectionPolicy};
 pub use net::{MacAddr, PortRange};

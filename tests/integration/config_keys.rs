@@ -194,9 +194,9 @@ fn every_configuration_key_has_a_consumer() {
     // flattened `[global]` into `Config`, removed `ProbeSettings.tolerance`, and made the
     // socket mark internal rather than a configuration key. ADR-0054 added `Dns.intercept`.
     // Hardening added `Config.dial_timeout`, `Config.tcp_keepalive`, `Election.failure_threshold`,
-    // and `Election.cooldown`.
+    // and `Election.cooldown`. ADR-0057 added `Election.default`.
     assert_eq!(
-        total, 133,
-        "expected exactly 133 configuration fields to be verified"
+        total, 134,
+        "expected exactly 134 configuration fields to be verified"
     );
 }

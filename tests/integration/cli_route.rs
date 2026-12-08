@@ -238,8 +238,9 @@ fn probe_file_decodes_every_node_before_probing() {
     assert!(!out.status.success(), "both nodes are unreachable");
     let stdout = String::from_utf8(out.stdout).unwrap();
     assert!(stdout.contains("2 node(s), format Plain"), "{stdout}");
-    assert!(stdout.contains("probing node: first"), "{stdout}");
-    assert!(stdout.contains("probing node: second"), "{stdout}");
+    assert!(stdout.contains("first"), "{stdout}");
+    assert!(stdout.contains("second"), "{stdout}");
+    assert!(stdout.contains("0 of 2 node(s) operational"), "{stdout}");
 
     // The same list base64-wrapped: `daer` decodes subscriptions in both forms, so the probe
     // has to accept both or it disagrees with the loader (INV-LOADER-01).
@@ -379,7 +380,7 @@ fn a_pool_is_probed_concurrently_not_one_after_another() {
     let stdout = String::from_utf8(out.stdout).unwrap();
     let order: Vec<&str> = stdout
         .lines()
-        .filter(|line| line.starts_with("probing node:"))
+        .filter(|line| line.contains("dead"))
         .collect();
     assert_eq!(order.len(), 5, "{stdout}");
     for (index, line) in order.iter().enumerate() {
@@ -496,4 +497,77 @@ action = "block"
     assert!(!out_other.status.success(), "blocked flows exit 1");
     let str_other = String::from_utf8(out_other.stdout).unwrap();
     assert!(str_other.contains("outbound   : block"));
+}
+
+#[test]
+fn probe_election_lists_manual_group_candidates_and_rejects_unknown() {
+    let temp = TempDir::new("probe-election");
+    let config_path = temp.path().join("config.toml");
+    fs::write(
+        &config_path,
+        r#"
+schema = 6
+
+[[node]]
+name = "hk-01"
+type = "socks5"
+server = "127.0.0.1"
+port = 1081
+
+[[node]]
+name = "jp-01"
+type = "socks5"
+server = "127.0.0.1"
+port = 1082
+
+[[group]]
+name = "pool"
+
+[[election]]
+name = "proxy"
+group = "pool"
+type = "manual"
+default = "jp-01"
+
+[routing]
+default = "proxy"
+"#,
+    )
+    .expect("writes config");
+
+    let out = daer_cmd()
+        .args([
+            "probe",
+            "election",
+            "proxy",
+            "--list",
+            "--json",
+            "-c",
+            config_path.to_str().unwrap(),
+        ])
+        .output()
+        .expect("runs daer probe election --list --json");
+    assert!(out.status.success(), "{out:?}");
+    let json: serde_json::Value =
+        serde_json::from_slice(&out.stdout).expect("valid JSON node_list");
+    assert_eq!(json["kind"], "node_list");
+    assert_eq!(json["count"], 2);
+    assert_eq!(json["nodes"][0]["node"], "hk-01");
+    assert_eq!(json["nodes"][1]["node"], "jp-01");
+
+    // Negative control: unknown election fails loudly and lists declared ones.
+    let bad = daer_cmd()
+        .args([
+            "probe",
+            "election",
+            "missing",
+            "--list",
+            "-c",
+            config_path.to_str().unwrap(),
+        ])
+        .output()
+        .expect("runs daer probe election missing");
+    assert!(!bad.status.success(), "unknown election must fail");
+    let stderr = String::from_utf8(bad.stderr).unwrap();
+    assert!(stderr.contains("proxy"), "{stderr}");
 }

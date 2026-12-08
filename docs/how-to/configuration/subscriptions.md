@@ -37,13 +37,15 @@ formats that were tried.
 
 ## 3. Node naming and provenance
 
-A subscription node's name is:
+Every node imported from a subscription is normalized to a canonical Unicode-safe kebab-case
+slug under the reserved `@<subscription>:<slug>` namespace (ADR-0058):
 
-| Source | Name |
+| Source | Canonical Name |
 | :--- | :--- |
-| Link has `#fragment` | `<subscription>/<fragment>` |
-| No fragment, one link | `<subscription>` |
-| No fragment, several links | `<subscription>/<index>` |
+| Link has `#US VIP 01` | `@panel:us-vip-01` |
+| Link has `#🇭🇰 香港 01 \| IPLC` | `@panel:香港-01-iplc` |
+| No fragment / empty slug | `@panel:node-<index>` (1-based) |
+| Duplicate slug in same subscription | `@panel:<slug>-2`, `@panel:<slug>-3`, … |
 
 The subscription tag is kept as provenance, so a group can select only that panel:
 

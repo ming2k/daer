@@ -236,7 +236,8 @@ impl Drop for Scratch {
     }
 }
 
-/// A config with one manual election, so `daer elect` has a real target.
+/// A config with a manual group election (with configured `default`) and a fixed singleton
+/// manual election, so `daer elect` exercises both runtime pinning/reset and singleton refusal.
 const CONFIG: &str = r#"
 schema = 6
 wan-interface = ["lo"]
@@ -249,8 +250,23 @@ type = "socks5"
 server = "127.0.0.1"
 port = 1
 
+[[node]]
+name = "n2"
+type = "socks5"
+server = "127.0.0.1"
+port = 2
+
+[[group]]
+name = "pool"
+
 [[election]]
 name = "proxy"
+group = "pool"
+type = "manual"
+default = "n1"
+
+[[election]]
+name = "fixed"
 node = "n1"
 type = "manual"
 
@@ -327,22 +343,23 @@ fn status_elect_and_sigterm_form_one_live_contract() {
         snapshot["flows"]
     );
 
-    // 2. The writable control socket pins and clears the manual election.
+    // 2. The writable control socket pins and clears the manual group election, and refuses
+    //    switching a fixed singleton manual election (ADR-0057).
     let elected = daemon.command_until_success(
         {
             let mut command = Command::new(binary());
             command
-                .args(["elect", "proxy", "n1", "--json"])
+                .args(["elect", "proxy", "n2", "--json"])
                 .env("DAER_ADMIN_SOCKET", &admin_socket);
             command
         },
-        "daer elect proxy n1",
+        "daer elect proxy n2",
     );
     let elected: serde_json::Value =
         serde_json::from_slice(&elected.stdout).expect("elect --json is JSON");
     assert_eq!(elected["pinned"], true, "{elected}");
     assert_eq!(elected["election"], "proxy", "{elected}");
-    assert_eq!(elected["node"], "n1", "{elected}");
+    assert_eq!(elected["node"], "n2", "{elected}");
 
     let reset = daemon.command_until_success(
         {
@@ -358,6 +375,23 @@ fn status_elect_and_sigterm_form_one_live_contract() {
         serde_json::from_slice(&reset.stdout).expect("reset --json is JSON");
     assert_eq!(reset["reset"], true, "{reset}");
     assert_eq!(reset["election"], "proxy", "{reset}");
+    assert_eq!(reset["effective"], "n1", "{reset}");
+
+    // Negative control: a fixed single-node manual election cannot be switched.
+    let refused = Command::new(binary())
+        .args(["elect", "fixed", "n1", "--json"])
+        .env("DAER_ADMIN_SOCKET", &admin_socket)
+        .output()
+        .expect("runs daer elect fixed n1");
+    assert!(
+        !refused.status.success(),
+        "daer elect must refuse a fixed single-node manual election"
+    );
+    let refused_stderr = String::from_utf8_lossy(&refused.stderr);
+    assert!(
+        refused_stderr.contains("fixed single-node manual election"),
+        "expected singleton refusal message, got: {refused_stderr}"
+    );
 
     // 3. SIGTERM is a clean stop: the process exits successfully and both sockets are gone.
     // A signal path that leaves a socket behind makes the next start bind a stale path or

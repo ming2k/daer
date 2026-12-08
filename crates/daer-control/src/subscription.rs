@@ -135,31 +135,18 @@ pub async fn resolve_subscriptions_with(
     .await;
 
     // Inline nodes first: an operator's explicit list is the authority, and a
-    // subscription that happens to repeat a tag must not shadow it.
+    // subscription lives in its own `@<sub_name>:<slug>` namespace (ADR-0058).
     let mut added = 0usize;
     for entry in &resolved {
+        let mut dedup = daer_primitives::node_id::SlugDeduplicator::new();
         for (index, raw_url) in entry.links.iter().enumerate() {
-            let url = normalize_subscription_link(raw_url);
-            let fragment_tag = url.split_once('#').and_then(|(_, frag)| {
-                let decoded = percent_decode(frag);
-                let trimmed = decoded.trim();
-                if trimmed.is_empty() {
-                    None
-                } else {
-                    Some(trimmed.to_owned())
-                }
-            });
-
-            let node_name = match fragment_tag {
-                Some(name) => format!("{}/{}", entry.name, name),
-                None => {
-                    if entry.links.len() == 1 {
-                        entry.name.clone()
-                    } else {
-                        format!("{}/{index}", entry.name)
-                    }
-                }
-            };
+            let url = daer_outbound::subscription::normalize_link(raw_url);
+            let raw_fragment = url
+                .split_once('#')
+                .map(|(_, frag)| daer_primitives::encoding::percent_decode(frag))
+                .unwrap_or_default();
+            let slug = dedup.next_slug(&raw_fragment, index);
+            let node_name = daer_primitives::node_id::format_subscription_node(&entry.name, &slug);
 
             let mut node = match Node::from_link(&url) {
                 Ok(node) => node,
@@ -191,47 +178,6 @@ pub async fn resolve_subscriptions_with(
         subscriptions: resolved,
         from_subscription: added,
     }
-}
-
-/// In the wild, panels often omit `&fp=` from VLESS REALITY links because mainstream clients
-/// default it to `chrome`. Normalize subscription links so `daer` accepts them without failing.
-fn normalize_subscription_link(url: &str) -> String {
-    let url = url.trim();
-    if url.starts_with("vless://") && url.contains("security=reality") && !url.contains("fp=") {
-        if let Some((before, frag)) = url.split_once('#') {
-            let sep = if before.contains('?') { "&" } else { "?" };
-            format!("{before}{sep}fp=chrome#{frag}")
-        } else {
-            let sep = if url.contains('?') { "&" } else { "?" };
-            format!("{url}{sep}fp=chrome")
-        }
-    } else {
-        url.to_owned()
-    }
-}
-
-fn percent_decode(s: &str) -> String {
-    let mut bytes = Vec::with_capacity(s.len());
-    let mut chars = s.bytes();
-    while let Some(b) = chars.next() {
-        if b == b'%' {
-            let h1 = chars.next().unwrap_or(b'0');
-            let h2 = chars.next().unwrap_or(b'0');
-            let hex_str = [h1, h2];
-            if let Ok(hex_ascii) = std::str::from_utf8(&hex_str)
-                && let Ok(val) = u8::from_str_radix(hex_ascii, 16)
-            {
-                bytes.push(val);
-                continue;
-            }
-            bytes.push(b'%');
-            bytes.push(h1);
-            bytes.push(h2);
-            continue;
-        }
-        bytes.push(b);
-    }
-    String::from_utf8_lossy(&bytes).into_owned()
 }
 
 #[cfg(test)]
@@ -351,13 +297,56 @@ mod tests {
         assert_eq!(config.node.len(), 2);
         for node in &config.node {
             let tag = node.name.as_deref().expect("every fetched node is tagged");
-            assert!(tag.starts_with("mysub/"), "{tag}");
+            assert!(tag.starts_with("@mysub:"), "{tag}");
             assert_eq!(
                 node.detour.as_deref(),
                 Some("inner"),
                 "a subscription-wide detour applies to every node it contributes"
             );
         }
+        let _ = std::fs::remove_dir_all(&directory);
+    }
+
+    #[tokio::test]
+    async fn fetched_nodes_are_slugified_and_deduplicated_in_subscription_namespace() {
+        let directory = std::env::temp_dir().join(format!("daer-sub-slug-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&directory);
+        let cache =
+            daer_outbound::subscription::Cache::new(cache_directory(&directory), "superman");
+        cache
+            .write(&[
+                "ss://YWVzLTI1Ni1nY206cA@1.2.3.4:8388#US%20VIP%2001".to_owned(),
+                "ss://YWVzLTI1Ni1nY206cA@1.2.3.5:8388#US_VIP_01".to_owned(),
+                "ss://YWVzLTI1Ni1nY206cA@1.2.3.6:8388#%F0%9F%87%AD%F0%9F%87%B0%20%E9%A6%99%E6%B8%AF%2001%20%7C%20IPLC".to_owned(),
+                "ss://YWVzLTI1Ni1nY206cA@1.2.3.7:8388".to_owned(),
+            ])
+            .expect("writes");
+
+        let mut config = config_with(
+            "schema = 6\n[[subscription]]\nname = \"superman\"\nurl = \"http://127.0.0.1:1/sub\"\npersist = true\n",
+        );
+        let _ = resolve_subscriptions_with(
+            &mut config,
+            &directory,
+            Duration::from_millis(500),
+            SocketConfig::default(),
+        )
+        .await;
+
+        let names: Vec<&str> = config
+            .node
+            .iter()
+            .map(|n| n.name.as_deref().unwrap_or_default())
+            .collect();
+        assert_eq!(
+            names,
+            vec![
+                "@superman:us-vip-01",
+                "@superman:us-vip-01-2",
+                "@superman:香港-01-iplc",
+                "@superman:node-4",
+            ]
+        );
         let _ = std::fs::remove_dir_all(&directory);
     }
 

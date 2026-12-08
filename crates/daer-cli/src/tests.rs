@@ -3,10 +3,44 @@ use super::*;
 use test_support::Scratch;
 
 #[test]
-fn elect_requires_a_node_or_reset() {
-    assert!(Cli::try_parse_from(["daer", "elect", "proxy"]).is_err());
+fn elect_cli_forms_are_validated() {
+    assert!(Cli::try_parse_from(["daer", "elect"]).is_ok());
+    assert!(Cli::try_parse_from(["daer", "elect", "proxy"]).is_ok());
     assert!(Cli::try_parse_from(["daer", "elect", "proxy", "--reset"]).is_ok());
     assert!(Cli::try_parse_from(["daer", "elect", "proxy", "hk-01"]).is_ok());
+    assert!(Cli::try_parse_from(["daer", "elect", "proxy", "3"]).is_ok());
+    assert!(Cli::try_parse_from(["daer", "elect", "--reset"]).is_err());
+    assert!(Cli::try_parse_from(["daer", "elect", "proxy", "hk-01", "--reset"]).is_err());
+}
+
+#[test]
+fn subscription_cli_flags_parse_and_require_views() {
+    assert!(
+        Cli::try_parse_from([
+            "daer",
+            "probe",
+            "node",
+            "--sub",
+            "https://example.com/sub",
+            "--list",
+            "--json"
+        ])
+        .is_ok()
+    );
+    assert!(
+        Cli::try_parse_from(["daer", "probe", "node", "--sub", "my-sub", "--sort", "-v"]).is_ok()
+    );
+    assert!(
+        Cli::try_parse_from([
+            "daer", "probe", "election", "proxy", "--sort", "--json", "-t", "3"
+        ])
+        .is_ok()
+    );
+    assert!(Cli::try_parse_from(["daer", "probe", "election", "proxy", "--list"]).is_ok());
+    assert!(Cli::try_parse_from(["daer", "status", "--nodes", "--sub", "my-sub"]).is_ok());
+    assert!(Cli::try_parse_from(["daer", "status", "--sub", "my-sub"]).is_err());
+    assert!(Cli::try_parse_from(["daer", "check", "--nodes", "--sub", "my-sub"]).is_ok());
+    assert!(Cli::try_parse_from(["daer", "check", "--sub", "my-sub"]).is_err());
 }
 
 #[test]
@@ -542,7 +576,7 @@ persist = true
 [[group]]
 name = "jp-pool"
 filters = [
-    "sub(mysub) && name(keyword: 'Japan')"
+    "sub(mysub) && name(keyword: 'japan')"
 ]
 
 [[election]]
@@ -563,24 +597,24 @@ action = "fastest-jp"
     let resolved = block_on(daer_control::load_resolved(&config)).expect("resolves subscription");
     assert_eq!(resolved.config.node.len(), 4);
 
-    // Verify group mentions node
+    // Verify group mentions node (canonical `@<sub_name>:<slug>` IDs, ADR-0058).
     let jp_node = resolved
         .config
         .node
         .iter()
-        .find(|n| n.label().contains("Japan"))
+        .find(|n| n.label() == "@mysub:japan-vip-01")
         .expect("jp node");
     let us_node = resolved
         .config
         .node
         .iter()
-        .find(|n| n.label().contains("US"))
+        .find(|n| n.label() == "@mysub:us-vip-01")
         .expect("us node");
     let hk_node = resolved
         .config
         .node
         .iter()
-        .find(|n| n.label().contains("HK 01"))
+        .find(|n| n.label() == "@mysub:hk-01")
         .expect("hk node");
     let jp_group = &resolved.config.group[0];
 
@@ -608,7 +642,7 @@ action = "fastest-jp"
         .expect("node selected");
     assert_eq!(selected_node.group, "jp-pool");
     assert_eq!(selected_node.election, "fastest-jp");
-    assert!(selected_node.node.contains("Japan"));
+    assert_eq!(selected_node.node, "@mysub:japan-vip-01");
 }
 
 #[test]

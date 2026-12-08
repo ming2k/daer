@@ -128,6 +128,9 @@ pub struct ElectionIdentity {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub probe: Option<ProbeSettings>,
     pub candidates: usize,
+    /// Configured default candidate for `type = "manual"` with `group`, if any.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub default: Option<String>,
     /// The node pinned by `daer elect`, if any.
     pub pinned: Option<String>,
     /// The node the election would return for the next flow.
@@ -144,12 +147,6 @@ pub struct ElectionHealth {
 }
 
 impl NodeIdentity {
-    /// Compatibility accessor for the subscription name.
-    #[must_use]
-    pub fn subscription_tag(&self) -> &str {
-        &self.subscription_name
-    }
-
     /// The name of the subscription this node belongs to, or `""`.
     #[must_use]
     pub fn subscription_name(&self) -> &str {
@@ -576,6 +573,16 @@ impl Router {
             .map_err(|error| RoutingError::new(error.to_string()))?;
         let mut warnings = sink.warnings.clone();
         warnings.extend(domain_plan.warnings().iter().cloned());
+        for (election_name, route) in &elections {
+            if let Some(default_node) = &route.default_node
+                && route.runtime.select_named(default_node).is_none()
+            {
+                warnings.push(format!(
+                    "election {election_name:?}: configured default {default_node:?} is not in its \
+                     candidate pool; falling back to the first candidate"
+                ));
+            }
+        }
         let domain = DomainResolver::new(domain_plan, fake_ip, dns_snooper);
         let mut election_names: Vec<&String> = elections.keys().collect();
         election_names.sort();
@@ -1331,6 +1338,7 @@ impl Router {
                     Some(route.probe.clone())
                 },
                 candidates: route.runtime.len(),
+                default: route.default_node.clone(),
                 pinned,
                 effective,
                 health,
@@ -1614,6 +1622,13 @@ impl Router {
         let Some(route) = elections.get(election) else {
             return Err(format!("election {election:?} is not declared"));
         };
+        if route.kind == ElectionKind::Manual && route.input.starts_with("node:") {
+            return Err(format!(
+                "election {election:?} is a fixed single-node manual election ({}); there are no \
+                 other candidates to select",
+                route.input
+            ));
+        }
         if route.runtime.select_named(node).is_none() {
             return Err(format!(
                 "node {node:?} is not a candidate of election {election:?}"
@@ -1637,9 +1652,10 @@ impl Router {
     pub fn reconcile_overrides(&self) {
         let elections = self.elections.read().unwrap_or_else(|e| e.into_inner());
         self.overrides.retain_valid(|election, node| {
-            elections
-                .get(election)
-                .is_some_and(|route| route.runtime.select_named(node).is_some())
+            elections.get(election).is_some_and(|route| {
+                !(route.kind == ElectionKind::Manual && route.input.starts_with("node:"))
+                    && route.runtime.select_named(node).is_some()
+            })
         });
     }
 }
@@ -1683,6 +1699,7 @@ struct ElectionRoute {
     nodes: Vec<Arc<NodeDialer>>,
     input: String,
     kind: ElectionKind,
+    default_node: Option<String>,
     probe: ProbeSettings,
 }
 
@@ -1708,11 +1725,19 @@ impl ElectionRoute {
         overrides: &ElectionOverrides,
         election: &str,
     ) -> Option<(DialerId, bool)> {
+        // Tier 1: Persisted runtime selection cache (`daer elect`).
         if let Some(node) = overrides.get(election)
             && let Some(dialer) = self.runtime.select_named(&node)
         {
             return Some((dialer.id(), true));
         }
+        // Tier 2: Configured `default` for `manual + group` elections (ADR-0057).
+        if let Some(default_node) = &self.default_node
+            && let Some(dialer) = self.runtime.select_named(default_node)
+        {
+            return Some((dialer.id(), false));
+        }
+        // Tier 3: Configured selection rule (for `manual`, first candidate in the group).
         self.runtime.select(None).map(|dialer| (dialer.id(), false))
     }
 }
@@ -2122,6 +2147,7 @@ fn build_resources_and_elections(
                 nodes,
                 input,
                 kind: election.kind,
+                default_node: election.default.clone(),
                 probe,
             },
         );

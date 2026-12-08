@@ -16,6 +16,7 @@ ignored = ["md-5"]
 bytes.workspace = true
 daer-config.workspace = true
 daer-observe.workspace = true
+daer-primitives.workspace = true
 aes.workspace = true
 aes-gcm.workspace = true
 blake3.workspace = true

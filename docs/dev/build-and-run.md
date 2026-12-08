@@ -138,7 +138,19 @@ steps, with tests selected by nextest filtersets.
 
 [Test Architecture](testing.md) defines what belongs in each layer, the unit-test placement
 rules, the skip policy, and the privileged test commands. The two privileged gates answer
-different questions over different dependency closures, so neither substitutes for the other:
+different questions over different dependency closures, so neither substitutes for the other.
+Locally, run them with `cargo xtask e2e` (builds as your normal user, elevates only the
+compiled `e2e` binary via `sudo`, fails on any `skipped: ` line, and isolates `ingress` inside
+a private network + mount namespace so host firewalls and an active `daer.service` do not
+interfere):
+
+```bash
+cargo xtask e2e kernel   # verifier, TCX, cgroup v2 pname hooks, and in-kernel datapath cases
+cargo xtask e2e ingress  # transparent TCP/UDP4/UDP6, private netns lifecycle, DHCP, cli_live, SIGHUP
+cargo xtask e2e          # both gates in order
+```
+
+The underlying raw commands CI runs are:
 
 ```bash
 cargo build -p daer-cli --bin daer

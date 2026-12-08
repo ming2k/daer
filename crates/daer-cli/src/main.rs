@@ -40,6 +40,7 @@ mod probe;
 mod run;
 mod sd_notify;
 mod status;
+mod table;
 
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
@@ -119,6 +120,9 @@ enum Command {
         /// Print every node in every group, with its protocol and security identity.
         #[arg(long)]
         nodes: bool,
+        /// Filter `--nodes` output to a single subscription name.
+        #[arg(long, alias = "subscription", value_name = "NAME", requires = "nodes")]
+        sub: Option<String>,
         /// Validate the compiled datapath object against the ABI.
         ///
         /// Defaults to the path `daer run` resolves — the same fallback chain, including the
@@ -179,19 +183,20 @@ enum Command {
         #[command(subcommand)]
         command: ProbeCommand,
     },
-    /// Pin an election to a node, or clear its runtime override.
+    /// Inspect elections or pin an election to a node (or clear its runtime override).
     ///
-    /// This changes the election's current choice, not the routing table. All rules that
-    /// target the election immediately use the pinned node; existing flows keep the node
-    /// they started on.
+    /// With no arguments, lists all live elections. With `<ELECTION>` alone, lists its
+    /// candidate nodes with 1-based indices and live health. With `<ELECTION> <NODE|#>` pins
+    /// the election (supporting exact names, short subscription node names, unique substrings,
+    /// or candidate `#` index); `--reset` returns to the configured policy.
     Elect {
-        /// Election name (a routing target declared in `[[election]]`).
-        election: String,
-        /// Node name. Required unless `--reset` is given.
-        #[arg(required_unless_present = "reset", conflicts_with = "reset")]
+        /// Election name (a routing target declared in `[[election]]`). Omit to list elections.
+        election: Option<String>,
+        /// Node name, short subscription node name, or 1-based candidate index.
+        #[arg(conflicts_with = "reset", requires = "election")]
         node: Option<String>,
         /// Clear the override and return to the configured election rule.
-        #[arg(long)]
+        #[arg(long, requires = "election")]
         reset: bool,
         /// Print the daemon's JSON response.
         #[arg(long)]
@@ -219,6 +224,9 @@ enum Command {
         /// Show the live node catalog.
         #[arg(long, conflicts_with_all = ["groups", "elections", "flow", "bundle"])]
         nodes: bool,
+        /// Filter `--nodes` output to a single subscription name.
+        #[arg(long, alias = "subscription", value_name = "NAME", requires = "nodes")]
+        sub: Option<String>,
         /// Show the live resource pools and their elections.
         #[arg(long, conflicts_with_all = ["nodes", "elections", "flow", "bundle"])]
         groups: bool,
@@ -278,7 +286,10 @@ enum ProbeCommand {
         /// Probe every node a subscription file lists (one link per line, base64, or SIP008 JSON).
         #[arg(long, value_name = "PATH")]
         file: Option<PathBuf>,
-        /// Configuration file. Defaults to `/etc/daer/config.toml` (ignored for direct URI links).
+        /// Probe (or `--list`) nodes from a named `[[subscription]]` in config or a direct `http(s)://` subscription URL.
+        #[arg(long, alias = "subscription", value_name = "NAME|URL")]
+        sub: Option<String>,
+        /// Configuration file. Defaults to `/etc/daer/config.toml` (ignored for direct URI/URL links).
         #[arg(short, long, value_name = "PATH")]
         config: Option<PathBuf>,
         /// Probe timeout in seconds.
@@ -287,6 +298,44 @@ enum ProbeCommand {
         /// Target URL for end-to-end test.
         #[arg(long, value_name = "URL")]
         url: Option<String>,
+        /// List the resolved nodes without running active connectivity probes.
+        #[arg(long)]
+        list: bool,
+        /// Sort batch probe results by latency (fastest operational nodes first).
+        #[arg(long)]
+        sort: bool,
+        /// Print full per-phase diagnostic trace for every node in batch mode.
+        #[arg(short, long)]
+        verbose: bool,
+        /// Print structured JSON output.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Probe every candidate node in a declared `[[election]]` pool.
+    Election {
+        /// Election name declared in `[[election]]`.
+        election: String,
+        /// Configuration file. Defaults to `/etc/daer/config.toml`.
+        #[arg(short, long, value_name = "PATH")]
+        config: Option<PathBuf>,
+        /// Probe timeout in seconds (defaults to the election's configured timeout or 5s).
+        #[arg(short, long)]
+        timeout: Option<u64>,
+        /// Target URL for end-to-end test (defaults to the election's configured URL).
+        #[arg(long, value_name = "URL")]
+        url: Option<String>,
+        /// List the election's candidates without running active connectivity probes.
+        #[arg(long)]
+        list: bool,
+        /// Sort results by latency (fastest operational nodes first).
+        #[arg(long)]
+        sort: bool,
+        /// Print full per-phase diagnostic trace for every candidate.
+        #[arg(short, long)]
+        verbose: bool,
+        /// Print structured JSON output.
+        #[arg(long)]
+        json: bool,
     },
     /// Probe an HTTP/HTTPS endpoint.
     Url {
@@ -483,11 +532,12 @@ fn main() -> ExitCode {
         Command::Check {
             config,
             nodes,
+            sub,
             object,
             host,
             json,
         } => resolve_config(config).and_then(|path| {
-            block_on(async move { check(&path, nodes, object, host, json).await })
+            block_on(async move { check(&path, nodes, sub.as_deref(), object, host, json).await })
         }),
         Command::Route {
             target,
@@ -516,17 +566,49 @@ fn main() -> ExitCode {
                 node,
                 all,
                 file,
+                sub,
                 config,
                 timeout,
                 url,
+                list,
+                sort,
+                verbose,
+                json,
             } => block_on(async move {
                 probe::probe_node(probe::ProbeNodeOptions {
                     node,
                     all,
                     file,
+                    sub,
                     config,
                     timeout: std::time::Duration::from_secs(timeout),
                     url,
+                    list,
+                    sort,
+                    verbose,
+                    json,
+                })
+                .await
+            }),
+            ProbeCommand::Election {
+                election,
+                config,
+                timeout,
+                url,
+                list,
+                sort,
+                verbose,
+                json,
+            } => block_on(async move {
+                probe::probe_election(probe::ProbeElectionOptions {
+                    election,
+                    config,
+                    timeout: timeout.map(std::time::Duration::from_secs),
+                    url,
+                    list,
+                    sort,
+                    verbose,
+                    json,
                 })
                 .await
             }),
@@ -562,9 +644,14 @@ fn main() -> ExitCode {
                             node,
                             all: false,
                             file: None,
+                            sub: None,
                             config: None,
                             timeout: std::time::Duration::from_secs(5),
                             url: None,
+                            list: false,
+                            sort: false,
+                            verbose: false,
+                            json: false,
                         })
                         .await
                     })
@@ -577,23 +664,43 @@ fn main() -> ExitCode {
             reset,
             json,
         } => block_on(async move {
+            let Some(election) = election else {
+                return control::list_elections(json).await;
+            };
+            if !reset && node.is_none() {
+                return control::list_candidates(&election, json).await;
+            }
             let value = if reset {
                 control::reset(&election).await?
             } else {
-                let node = node.ok_or_else(|| anyhow::anyhow!("NODE is required"))?;
-                control::elect(&election, &node).await?
+                let selector = node.ok_or_else(|| anyhow::anyhow!("NODE is required"))?;
+                control::elect_smart(&election, &selector).await?
             };
             if json {
                 println!("{}", serde_json::to_string_pretty(&value)?);
             } else if reset {
-                println!("{election}: reset to its configured rule");
+                let style = table::Style::detect();
+                match value.get("effective").and_then(serde_json::Value::as_str) {
+                    Some(eff) => println!(
+                        "{} {election}: reset to configured rule (now -> {})",
+                        style.cyan("↺"),
+                        style.bold(eff)
+                    ),
+                    None => println!(
+                        "{} {election}: reset to its configured rule",
+                        style.cyan("↺")
+                    ),
+                }
             } else {
+                let style = table::Style::detect();
+                let pinned_node = value
+                    .get("node")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or("?");
                 println!(
-                    "{election}: pinned to {}",
-                    value
-                        .get("node")
-                        .and_then(serde_json::Value::as_str)
-                        .unwrap_or("?")
+                    "{} {election}: pinned to {}",
+                    style.yellow("★"),
+                    style.bold(pinned_node)
                 );
             }
             Ok(())
@@ -603,6 +710,7 @@ fn main() -> ExitCode {
             bundle,
             flow,
             nodes,
+            sub,
             groups,
             elections,
         } => {
@@ -621,6 +729,7 @@ fn main() -> ExitCode {
                     bundle,
                     flow,
                     view,
+                    sub,
                 })
                 .await
             })
@@ -732,6 +841,7 @@ fn removed_verb(verb: &str, replacement: &str) -> anyhow::Error {
 async fn check(
     path: &Path,
     nodes: bool,
+    sub_filter: Option<&str>,
     object: Option<PathBuf>,
     host: bool,
     json: bool,
@@ -742,7 +852,7 @@ async fn check(
             eprintln!("warning: {warning}");
         }
         if nodes {
-            list_nodes(path).await?;
+            render_checked_nodes(path, &report.nodes, &report.subscriptions, sub_filter);
         }
     }
 
@@ -1071,35 +1181,84 @@ fn route_json(explanation: &daer_control::Explanation) -> serde_json::Value {
     })
 }
 
-/// Lists every node with its protocol and security identity.
-async fn list_nodes(path: &Path) -> anyhow::Result<()> {
-    let resolved = daer_control::load_resolved(path).await?;
-    for warning in &resolved.warnings {
-        eprintln!("warning: {warning}");
-    }
-    let options = daer_control::RouterOptions::for_config(path)
-        .with_rule_providers(Some(resolved.rule_providers.pool.clone()));
-    let generations = daer_control::Generations::new(&resolved.config, &options)
-        .with_context(|| path.display().to_string())?;
-    let router = generations.current();
-    let nodes = router.router().nodes();
-    if nodes.is_empty() {
-        println!("{}: no nodes declared", path.display());
-        return Ok(());
+/// Prints every resolved node in aligned tables grouped by resource pool.
+fn render_checked_nodes(
+    path: &Path,
+    nodes: &[daer_control::NodeIdentity],
+    subscriptions: &[daer_outbound::subscription::ResolvedSubscription],
+    sub_filter: Option<&str>,
+) {
+    let style = table::Style::detect();
+    for sub in subscriptions {
+        if let Some(filter) = sub_filter
+            && sub.name != filter
+        {
+            continue;
+        }
+        if let Some(summary) = table::format_subscription_meta(&sub.metadata) {
+            println!(
+                "{} {}",
+                style.bold(&format!("subscription {}:", sub.name)),
+                style.cyan(&summary)
+            );
+        }
     }
 
-    let mut group = String::new();
-    for node in &nodes {
-        if node.group != group {
-            println!("[{}]", node.group);
-            group.clone_from(&node.group);
+    let sub_target = sub_filter.map(|s| s.strip_prefix('@').unwrap_or(s));
+    let filtered: Vec<&daer_control::NodeIdentity> = nodes
+        .iter()
+        .filter(|node| match sub_target {
+            Some(target) => daer_primitives::node_id::split_subscription_node(&node.node)
+                .is_some_and(|(s, _)| s == target),
+            None => true,
+        })
+        .collect();
+
+    if filtered.is_empty() {
+        if let Some(sub) = sub_filter {
+            println!("{}: no nodes matching subscription {sub:?}", path.display());
+        } else {
+            println!("{}: no nodes declared", path.display());
         }
-        println!("  {node}", node = node_describe(node));
+        return;
     }
-    println!();
-    // The fallback decides in the output whether a whole subscription is unprotected, which is
-    // something an operator should see without reading every line.
-    let plaintext = nodes
+
+    let mut idx = 0usize;
+    while idx < filtered.len() {
+        let group = &filtered[idx].group;
+        println!("{}", style.bold_cyan(&format!("[{group}]")));
+        let mut tbl = table::Table::new(["#", "NODE", "SUB", "PROTO", "SECURITY"])
+            .with_align([
+                table::Align::Right,
+                table::Align::Left,
+                table::Align::Left,
+                table::Align::Left,
+                table::Align::Left,
+            ])
+            .with_indent(2);
+        let mut row_num = 0usize;
+        while idx < filtered.len() && &filtered[idx].group == group {
+            let node = filtered[idx];
+            row_num += 1;
+            let (sub, short_name) =
+                match daer_primitives::node_id::split_subscription_node(&node.node) {
+                    Some((s, rest)) => (format!("@{s}"), rest.to_owned()),
+                    None => ("-".to_owned(), node.node.clone()),
+                };
+            tbl.push_row([
+                row_num.to_string(),
+                short_name,
+                sub,
+                node.protocol.as_str().to_owned(),
+                node.security.describe(),
+            ]);
+            idx += 1;
+        }
+        print!("{}", tbl.render(style));
+        println!();
+    }
+
+    let plaintext = filtered
         .iter()
         .filter(|node| !node.security.is_confidential())
         .count();
@@ -1107,20 +1266,9 @@ async fn list_nodes(path: &Path) -> anyhow::Result<()> {
         println!(
             "{plaintext} of {} node(s) carry no confidentiality: socks5/http send credentials in \
              plain text, and `direct` is by definition unencrypted",
-            nodes.len()
+            filtered.len()
         );
     }
-    Ok(())
-}
-
-/// One node line, without the group it was already printed under.
-fn node_describe(node: &daer_control::NodeIdentity) -> String {
-    format!(
-        "{} [{} | {}]",
-        node.node,
-        node.protocol.as_str(),
-        node.security.describe()
-    )
 }
 
 /// The decision for one flow, from the same compiled generation a running daer
@@ -1154,6 +1302,8 @@ struct ValidationReport {
     domain: daer_control::DomainPlan,
     kernel_tier: preflight::KernelTier,
     warnings: Vec<String>,
+    nodes: Vec<daer_control::NodeIdentity>,
+    subscriptions: Vec<daer_outbound::subscription::ResolvedSubscription>,
 }
 
 /// Dry-runs the same optimizer and lowering chain the data path uses, and
@@ -1202,6 +1352,7 @@ async fn validate_config(path: &Path) -> anyhow::Result<ValidationReport> {
     warnings.extend(generations.current().warnings().iter().cloned());
     let domain = generations.current().router().domain_plan().clone();
     let kernel_tier = preflight::kernel_tier_for_router(generations.current().router());
+    let nodes = generations.current().router().nodes();
 
     Ok(ValidationReport {
         rules: loaded.config.routing.rule.len(),
@@ -1209,6 +1360,8 @@ async fn validate_config(path: &Path) -> anyhow::Result<ValidationReport> {
         domain,
         kernel_tier,
         warnings,
+        nodes,
+        subscriptions: loaded.subscriptions.subscriptions,
     })
 }
 

@@ -126,8 +126,29 @@ install_release_config() {
     local config="${install_root}/etc/daer/config.toml"
     run_root mkdir -p "${install_root}/var/lib/daer/rules"
     if ! run_root test -e "$config" && ! run_root test -L "$config"; then
-        run_root cp -n --preserve=mode "$download_dir/config.toml" "$config"
+        # stage_release extracts with umask 022 and --no-same-permissions, so apply the
+        # non-world-readable 0640 mode explicitly instead of inheriting 0644.
+        run_root install -Dm0640 "$download_dir/config.toml" "$config"
     fi
+}
+
+post_install_hardening() {
+    # Remove pre-TCX legacy helper/object so an upgraded host cannot invoke stale artifacts
+    # (mirrors packaging/daer.plan.toml and docs/how-to/deployment.md).
+    run_root rm -f \
+        "${install_root}/usr/bin/daer-cleanup" \
+        "${install_root}/usr/lib/daer/datapath.o"
+    # Tighten existing runtime/secret directories from older builds; never touch
+    # operator-managed rule sets under /var/lib/daer/rules.
+    local dir
+    for dir in \
+        "${install_root}/run/daer" \
+        "${install_root}/var/lib/daer/incidents" \
+        "${install_root}/etc/daer/persist.d"; do
+        if run_root test -d "$dir"; then
+            run_root chmod -R go-rwx "$dir"
+        fi
+    done
 }
 
 reload_systemd() {
@@ -446,6 +467,7 @@ main() {
     if (( release )); then
         install_release_config
     fi
+    post_install_hardening
     reload_systemd
 
     echo "installed"

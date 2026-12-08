@@ -311,68 +311,12 @@ pub(super) fn redact_link(scheme: &str, _link: &str) -> String {
     format!("{scheme}://<redacted>")
 }
 
-fn percent_decode(s: &str) -> String {
-    let mut bytes = Vec::with_capacity(s.len());
-    let mut chars = s.bytes();
-    while let Some(b) = chars.next() {
-        if b == b'%' {
-            let h1 = chars.next().unwrap_or(b'0');
-            let h2 = chars.next().unwrap_or(b'0');
-            let hex_str = [h1, h2];
-            if let Ok(hex_ascii) = std::str::from_utf8(&hex_str)
-                && let Ok(val) = u8::from_str_radix(hex_ascii, 16)
-            {
-                bytes.push(val);
-                continue;
-            }
-            bytes.push(b'%');
-            bytes.push(h1);
-            bytes.push(h2);
-            continue;
-        }
-        bytes.push(b);
-    }
-    String::from_utf8_lossy(&bytes).into_owned()
-}
+use daer_primitives::encoding::percent_decode;
 
 fn decode_base64(text: &str) -> Result<String, String> {
-    fn value(byte: u8) -> Option<u8> {
-        Some(match byte {
-            b'A'..=b'Z' => byte - b'A',
-            b'a'..=b'z' => byte - b'a' + 26,
-            b'0'..=b'9' => byte - b'0' + 52,
-            b'+' | b'-' => 62,
-            b'/' | b'_' => 63,
-            _ => return None,
-        })
-    }
-
-    let text: Vec<u8> = text
-        .bytes()
-        .filter(|byte| *byte != b'=' && !byte.is_ascii_whitespace())
-        .collect();
-    let mut out = Vec::with_capacity(text.len() * 3 / 4);
-    for chunk in text.chunks(4) {
-        if chunk.len() == 1 {
-            return Err("base64: invalid trailing byte".to_owned());
-        }
-        let mut accumulator = 0u32;
-        for (index, byte) in chunk.iter().enumerate() {
-            let value = value(*byte).ok_or_else(|| {
-                format!("base64: byte {:?} is not in the alphabet", *byte as char)
-            })?;
-            accumulator |= u32::from(value) << (18 - 6 * index);
-        }
-        let bytes = accumulator.to_be_bytes();
-        out.push(bytes[1]);
-        if chunk.len() > 2 {
-            out.push(bytes[2]);
-        }
-        if chunk.len() > 3 {
-            out.push(bytes[3]);
-        }
-    }
-    String::from_utf8(out).map_err(|_| "base64 payload is not UTF-8".to_owned())
+    let bytes = daer_primitives::encoding::decode_base64(text)
+        .ok_or_else(|| "base64: invalid encoding".to_owned())?;
+    String::from_utf8(bytes).map_err(|_| "base64 payload is not UTF-8".to_owned())
 }
 
 fn parse_host_port(authority: &str) -> Result<(String, u16), String> {
@@ -1056,7 +1000,7 @@ impl StructuredNode {
                 // what the reference's port hopping needs. Splitting on the *last* colon
                 // keeps an IPv6 literal intact.
                 let (server, port_text) = split_host_ports(hostport)?;
-                let ports = PortSet::parse(&port_text)?;
+                let mut ports = PortSet::parse(&port_text)?;
 
                 let mut sni = None;
                 let mut allow_insecure = false;
@@ -1124,6 +1068,11 @@ impl StructuredNode {
                         }
                         "gecko-min-packet-size" => gecko_min = v.parse().unwrap_or(0),
                         "gecko-max-packet-size" => gecko_max = v.parse().unwrap_or(0),
+                        // Subscription panels (XBoard, V2Board, v2rayN) commonly place the
+                        // hopping range in `mport=` while keeping `:443` in the authority.
+                        "mport" | "mports" if !v.is_empty() => {
+                            ports = PortSet::parse(&percent_decode(v))?;
+                        }
                         _ => {}
                     }
                 }
