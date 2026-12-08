@@ -5,6 +5,30 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.9] - 2026-12-08
+
+### Added
+
+- **Manual group elections with configured `default`, cache fallback, and election-scoped probing ([ADR-0057](docs/adr/0057-manual-group-elections-and-cache-fallback.md)).**
+  `type = "manual"` elections now accept a `group` pool in addition to a singleton `node`, support
+  an explicit `default` node, fall back deterministically when a persisted runtime choice is no
+  longer present after a subscription refresh, and support election-scoped probing via `daer probe`
+  alongside aligned table formatting in `daer-cli`.
+- **Canonical node identifiers and `@<sub_name>:<slug>` subscription namespace ([ADR-0058](docs/adr/0058-canonical-node-identifiers-and-subscription-namespace.md)).**
+  Subscription nodes are now canonicalized into Unicode-safe kebab-case identifiers under the
+  `@<sub_name>:<slug>` namespace with deterministic collision disambiguation, avoiding shell
+  quoting friction and namespace ambiguity with hand-written `[[node]]` entries. Shared base64
+  decoding is consolidated in `daer-primitives::encoding`.
+- **`cargo xtask e2e` subcommand.** Builds unprivileged and runs privileged kernel and ingress
+  E2E gates via `sudo`.
+
+### Changed
+
+- **`scripts/install.sh` hardening.** Release configuration installation now applies `0640`
+  permissions explicitly via `install -Dm0640`, and `post_install_hardening` removes legacy
+  pre-TCX artifacts (`/usr/bin/daer-cleanup`, `/usr/lib/daer/datapath.o`) and tightens existing
+  runtime/secret directories (`go-rwx`).
+
 ## [0.1.8] - 2026-12-07
 
 ### Added
