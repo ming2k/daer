@@ -552,6 +552,7 @@ mod tests {
         // operator following instructions that no longer resolve.
         for needle in [
             "usr/bin/daer",
+            "usr/bin/daer-drb",
             "usr/lib/daer/datapath.bpf.o",
             "usr/lib/systemd/system/daer.service",
             "etc/daer/config.toml",

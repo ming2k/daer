@@ -114,18 +114,22 @@ jobs:
           tarball="$(ls daer-*-linux-gnu.tar.gz)"
           tar -tzf "$tarball" > /tmp/tarball.list
           grep -qx './usr/bin/daer' /tmp/tarball.list
+          grep -qx './usr/bin/daer-drb' /tmp/tarball.list
           grep -qx './usr/lib/daer/datapath.bpf.o' /tmp/tarball.list
           grep -qx './usr/lib/systemd/system/daer.service' /tmp/tarball.list
-          # Extract and run the binary this job just built: a truncated or wrongly packed
+          # Extract and run the binaries this job just built: a truncated or wrongly packed
           # tree is caught here rather than by the first user.
           mkdir -p /tmp/verify
           tar -C /tmp/verify -xzf "$tarball"
           /tmp/verify/usr/bin/daer version
+          /tmp/verify/usr/bin/daer-drb --version
           /tmp/verify/usr/bin/daer check --config /tmp/verify/etc/daer/config.toml \
             --object /tmp/verify/usr/lib/daer/datapath.bpf.o
-          # `daer version` must name the version the archive is named for.
+          # Both binaries must name the version the archive is named for.
           /tmp/verify/usr/bin/daer version | grep -F "daer ${{ needs.version.outputs.value }} " \
-            || { echo "::error::the built binary's version disagrees with the artifact name"; exit 1; }
+            || { echo "::error::the built daer binary's version disagrees with the artifact name"; exit 1; }
+          /tmp/verify/usr/bin/daer-drb --version | grep -F "daer-drb ${{ needs.version.outputs.value }}" \
+            || { echo "::error::the built daer-drb binary's version disagrees with the artifact name"; exit 1; }
           artifacts=("$tarball")
           if [[ "${{ matrix.arch }}" == x86_64 ]]; then
             artifacts+=("daer-datapath-${{ needs.version.outputs.value }}-src.tar.gz")

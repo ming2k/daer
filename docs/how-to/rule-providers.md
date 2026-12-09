@@ -39,14 +39,7 @@ internal.company.com         # Suffix match: internal.company.com and *.internal
 =vpn.company.com             # Exact match: strictly vpn.company.com only
 ```
 
-Under CRS v3 (ADR-0045), all rules use prefix-free, orthogonal notation:
-- Network rules accept bare host IPs (`1.1.1.1`, `::1`), standard CIDRs (`192.168.0.0/16`), and double-dot ranges (`10.0.0.1..10.0.0.50`). The legacy `ip:` prefix and `-` range are retired.
-- Bare domain names (`example.com`) are suffixes matching the bare domain and all subdomains.
-- Leading dots (`.example.com`) match subdomains only.
-- Leading equals (`=example.com`) match the exact full domain.
-- Metadata is declared in the frontmatter header (`--- \n name: <set-name> \n ---`) at the top of the file.
-
-`keyword:` and `regex:` are permanently refused: they were legacy geodata codes that each required a dedicated engine on the matching path. Expand such patterns into concrete names before compilation.
+See [Rule Format Reference](../reference/rule-format.md) for the complete CRS v3 grammar, lexing rules, rejected syntax, and DRB v2 artifact contract.
 
 > **eBPF Line-Rate Offload Tip ([INV-RULE-TOPOLOGY-01])**:
 > When configuring production routing, keep pure IP rules (such as LAN subnets) in dedicated files placed at the top of the routing table in `daer.toml`. Composite rule sets containing domains force the datapath to defer to userspace on the first packet.

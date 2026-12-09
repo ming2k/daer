@@ -50,7 +50,8 @@ daer-drb test geosite-cn.drb example.cn
 ```
 
 The audit trail is the `.rules` file that produced the artifact. Keep it with the `.drb`; a
-binary cannot be reviewed by reading it.
+binary cannot be reviewed by reading it. For the `.rules` syntax and DRB v2 contract, see
+[Rule Format Reference](../../reference/rule-format.md).
 
 To unpack a legacy `.dat` once:
 

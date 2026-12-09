@@ -427,7 +427,7 @@ Declares pre-compiled DRB (`.drb`) or human-readable text rule sets from local f
 | `type` | string | `"file"` | Source type: `"file"` or `"http"`. |
 | `url` | string | Optional | Remote download URL (required when `type = "http"`). |
 | `path` | string | Optional | Local file path (required when `type = "file"`). Relative paths resolve against the configuration directory; system-wide local sets belong under `/var/lib/daer/rules/`. |
-| `format` | string | `"drb"` | Artifact format: `"drb"` (binary zero-copy) or `"text"` (plain text). |
+| `format` | string | `"drb"` | Artifact format: `"drb"` (DRB v2 binary, zero-copy) or `"text"` (CRS v3 plain text). See [Rule Format Reference](rule-format.md). |
 | `interval` | string | Optional | Auto-update interval for HTTP providers (e.g. `"24h"`, `"12h"`). |
 
 ---

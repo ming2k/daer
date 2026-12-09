@@ -118,11 +118,13 @@ jobs:
           tarball="$(ls daer-*-linux-gnu.tar.gz)"
           tar -tzf "$tarball" > /tmp/tarball.list
           grep -qx './usr/bin/daer' /tmp/tarball.list
+          grep -qx './usr/bin/daer-drb' /tmp/tarball.list
           grep -qx './usr/lib/daer/datapath.bpf.o' /tmp/tarball.list
           grep -qx './usr/lib/systemd/system/daer.service' /tmp/tarball.list
           mkdir -p /tmp/install
           tar -C /tmp/install -xzf "$tarball"
           /tmp/install/usr/bin/daer version
+          /tmp/install/usr/bin/daer-drb --version
           /tmp/install/usr/bin/daer check --config /tmp/install/etc/daer/config.toml \
             --object /tmp/install/usr/lib/daer/datapath.bpf.o
           # The datapath source archive must rebuild the object it ships with: this is the

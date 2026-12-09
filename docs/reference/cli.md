@@ -235,10 +235,10 @@ daer version
 
 ## 4. DRB Producer Tooling: `daer-drb`
 
-`daer-drb` is the DRB producer: it compiles Canonical Rule Source (`.rules`) into DRB v2
-(`.drb`), decompiles an artifact back to that text, inspects it, and tests a target against it.
-Under ADR-0036, rule syntax is symbolic (`=domain` for exact match, `domain` for suffix, `.domain` for subdomains only).
-It links no Protobuf reader and no `.dat` converter (ADR-0031).
+`daer-drb` is the DRB producer: it compiles Canonical Rule Source (CRS v3, `.rules`) into DRB v2
+(`.drb`), decompiles an artifact back to canonical text, inspects it, and tests a target against
+it. It links no Protobuf reader and no `.dat` converter (ADR-0031). For the complete `.rules`
+grammar, DRB v2 artifact contract, and exit codes, see [Rule Format Reference](rule-format.md).
 
 ```bash
 # Compile plain-text rules to .drb

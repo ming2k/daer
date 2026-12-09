@@ -9,8 +9,9 @@
 //! source.
 
 use std::fs;
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 struct TempDir(PathBuf);
 
@@ -165,5 +166,438 @@ example.com
     assert!(
         !test_sub_bare.status.success(),
         "bare domain should not match SubdomainsOnly suffix"
+    );
+}
+
+/// Extracts `<!-- drb-spec: <kind> -->` annotated fenced code blocks from a Markdown file.
+fn extract_spec_blocks(markdown: &str) -> Vec<(String, String)> {
+    let mut blocks = Vec::new();
+    let mut pending_kind: Option<String> = None;
+    let mut active_kind: Option<String> = None;
+    let mut buf = String::new();
+
+    for line in markdown.lines() {
+        let trimmed = line.trim();
+        if active_kind.is_none() {
+            if let Some(rest) = trimmed
+                .strip_prefix("<!-- drb-spec:")
+                .and_then(|s| s.strip_suffix("-->"))
+            {
+                assert!(
+                    pending_kind.is_none(),
+                    "consecutive drb-spec markers without a fenced code block"
+                );
+                pending_kind = Some(rest.trim().to_owned());
+                continue;
+            }
+            if trimmed.starts_with("```") {
+                if let Some(kind) = pending_kind.take() {
+                    active_kind = Some(kind);
+                    buf.clear();
+                }
+                continue;
+            }
+            if !trimmed.is_empty() && pending_kind.is_some() {
+                panic!(
+                    "drb-spec marker {:?} must immediately precede a fenced code block, found: {line:?}",
+                    pending_kind.as_deref()
+                );
+            }
+        } else if trimmed.starts_with("```") {
+            let kind = active_kind.take().expect("active kind");
+            blocks.push((kind, std::mem::take(&mut buf)));
+        } else {
+            buf.push_str(line);
+            buf.push('\n');
+        }
+    }
+
+    assert!(
+        active_kind.is_none(),
+        "unclosed fenced code block in rule-format.md"
+    );
+    assert!(
+        pending_kind.is_none(),
+        "trailing drb-spec marker with no code block"
+    );
+    blocks
+}
+
+/// Anti-drift gate for `docs/reference/rule-format.md`.
+///
+/// Falsifier: a CRS v3 grammar change, DRB v2 binary change, or `daer-drb` CLI change that
+/// leaves the published reference out of sync with the actual parser, codec, or binary.
+#[test]
+fn rule_format_reference_matches_implementation() {
+    let root = crate::common::workspace_root();
+    let doc_path = root.join("docs/reference/rule-format.md");
+    let markdown = fs::read_to_string(&doc_path).expect("docs/reference/rule-format.md must exist");
+
+    // 1. Contract constants and CLI verbs stay pinned to code.
+    let magic = std::str::from_utf8(daer_routing::DRB_MAGIC).expect("UTF-8 DRB magic");
+    assert!(
+        markdown.contains(&format!("`{magic}`")),
+        "rule-format.md must document DRB_MAGIC (`{magic}`)"
+    );
+    assert!(
+        markdown.contains(&format!("`{}`", daer_routing::DRB_VERSION)),
+        "rule-format.md must document DRB_VERSION (`{}`)",
+        daer_routing::DRB_VERSION
+    );
+    assert!(
+        markdown.contains(&format!("`{}`", daer_routing::DRB_HEADER_SIZE)),
+        "rule-format.md must document DRB_HEADER_SIZE (`{}`)",
+        daer_routing::DRB_HEADER_SIZE
+    );
+
+    let help_out = drb_cmd()
+        .arg("--help")
+        .output()
+        .expect("runs daer-drb --help");
+    assert!(help_out.status.success(), "daer-drb --help must succeed");
+    let help_str = String::from_utf8(help_out.stdout).expect("UTF-8 help");
+    for verb in ["compile", "decompile", "inspect", "test"] {
+        assert!(
+            help_str.contains(verb),
+            "daer-drb --help must expose `{verb}`"
+        );
+        assert!(
+            markdown.contains(&format!("`daer-drb {verb}")),
+            "rule-format.md must document `daer-drb {verb}`"
+        );
+    }
+
+    // 2. Link hygiene and audience firewall: every Markdown link outside code fences must be
+    // relative, must not cross into `docs/dev/`, and must resolve to an existing file on disk.
+    let doc_dir = doc_path.parent().expect("doc parent dir");
+    let mut link_count = 0usize;
+    let mut in_fence = false;
+    for line in markdown.lines() {
+        if line.trim_start().starts_with("```") {
+            in_fence = !in_fence;
+            continue;
+        }
+        if in_fence {
+            continue;
+        }
+        let mut rest = line;
+        while let Some(open) = rest.find("](") {
+            let after = &rest[open + 2..];
+            let Some(close) = after.find(')') else {
+                break;
+            };
+            let target = after[..close].trim();
+            rest = &after[close + 1..];
+            if target.starts_with('#') {
+                continue;
+            }
+            assert!(
+                !target.starts_with("file://") && !target.starts_with('/'),
+                "rule-format.md contains forbidden absolute link target: {target:?}"
+            );
+            assert!(
+                !target.contains("../dev/") && !target.contains("docs/dev/"),
+                "public reference must not link into internal docs/dev/: {target:?}"
+            );
+            let rel_path = target.split('#').next().unwrap_or(target);
+            let resolved = doc_dir.join(rel_path);
+            assert!(
+                resolved.is_file(),
+                "dead relative link {target:?} in docs/reference/rule-format.md (resolved to {})",
+                resolved.display()
+            );
+            link_count += 1;
+        }
+    }
+    assert!(
+        link_count >= 5,
+        "expected at least 5 relative links in rule-format.md, found {link_count}"
+    );
+
+    // 3. Execute every annotated specification block against the real parser and `daer-drb`.
+    let temp_dir = TempDir::new("rule-format-spec");
+    let blocks = extract_spec_blocks(&markdown);
+
+    let mut valid_count = 0usize;
+    let mut invalid_line_count = 0usize;
+    let mut invalid_doc_count = 0usize;
+    let mut canonical_input: Option<String> = None;
+    let mut canonical_output: Option<String> = None;
+
+    for (idx, (kind, content)) in blocks.into_iter().enumerate() {
+        match kind.as_str() {
+            "valid" => {
+                valid_count += 1;
+                daer_rule_ast::RuleSet::parse(&content).unwrap_or_else(|err| {
+                    panic!("drb-spec: valid block #{idx} failed RuleSet::parse: {err}\n{content}")
+                });
+
+                let in_path = temp_dir.path().join(format!("valid-{idx}.rules"));
+                let drb_path = temp_dir.path().join(format!("valid-{idx}.drb"));
+                let dec_path = temp_dir
+                    .path()
+                    .join(format!("valid-{idx}.decompiled.rules"));
+                let rec_path = temp_dir.path().join(format!("valid-{idx}.recompiled.drb"));
+                fs::write(&in_path, &content).unwrap();
+
+                let status = drb_cmd()
+                    .args([
+                        "compile",
+                        in_path.to_str().unwrap(),
+                        "-o",
+                        drb_path.to_str().unwrap(),
+                    ])
+                    .status()
+                    .unwrap();
+                assert!(status.success(), "valid block #{idx} must compile");
+
+                let status = drb_cmd()
+                    .args(["inspect", drb_path.to_str().unwrap()])
+                    .status()
+                    .unwrap();
+                assert!(status.success(), "valid block #{idx} must inspect cleanly");
+
+                let status = drb_cmd()
+                    .args([
+                        "decompile",
+                        drb_path.to_str().unwrap(),
+                        "-o",
+                        dec_path.to_str().unwrap(),
+                    ])
+                    .status()
+                    .unwrap();
+                assert!(status.success(), "valid block #{idx} must decompile");
+
+                let status = drb_cmd()
+                    .args([
+                        "compile",
+                        dec_path.to_str().unwrap(),
+                        "-o",
+                        rec_path.to_str().unwrap(),
+                    ])
+                    .status()
+                    .unwrap();
+                assert!(status.success(), "valid block #{idx} must recompile");
+
+                assert_eq!(
+                    fs::read(&drb_path).unwrap(),
+                    fs::read(&rec_path).unwrap(),
+                    "valid block #{idx} must satisfy compile(decompile(drb)) == drb"
+                );
+            }
+            "canonical-input" => {
+                assert!(
+                    canonical_input.replace(content).is_none(),
+                    "expected a single canonical-input block"
+                );
+            }
+            "canonical-output" => {
+                assert!(
+                    canonical_output.replace(content).is_none(),
+                    "expected a single canonical-output block"
+                );
+            }
+            "invalid-lines" => {
+                for line in content.lines() {
+                    let trimmed = line.trim();
+                    if trimmed.is_empty() || trimmed.starts_with('#') {
+                        continue;
+                    }
+                    invalid_line_count += 1;
+                    assert!(
+                        daer_rule_ast::RuleSet::parse(trimmed).is_err(),
+                        "documented invalid CRS line unexpectedly parsed: {trimmed:?}"
+                    );
+                }
+            }
+            "invalid-document" => {
+                invalid_doc_count += 1;
+                assert!(
+                    daer_rule_ast::RuleSet::parse(&content).is_err(),
+                    "documented invalid CRS document unexpectedly parsed:\n{content}"
+                );
+            }
+            other => panic!("unknown drb-spec marker {other:?} in docs/reference/rule-format.md"),
+        }
+    }
+
+    assert!(valid_count >= 1, "expected at least 1 valid spec block");
+    assert!(
+        invalid_line_count >= 15,
+        "expected at least 15 invalid-lines examples, found {invalid_line_count}"
+    );
+    assert!(
+        invalid_doc_count >= 4,
+        "expected at least 4 invalid-document examples, found {invalid_doc_count}"
+    );
+
+    // 4. Canonical input -> compile -> decompile must match canonical output verbatim.
+    let input = canonical_input.expect("canonical-input block must exist");
+    let expected = canonical_output.expect("canonical-output block must exist");
+    let in_path = temp_dir.path().join("canonical.rules");
+    let drb_path = temp_dir.path().join("canonical.drb");
+    let dec_path = temp_dir.path().join("canonical.decompiled.rules");
+    fs::write(&in_path, &input).unwrap();
+
+    assert!(
+        drb_cmd()
+            .args([
+                "compile",
+                in_path.to_str().unwrap(),
+                "-o",
+                drb_path.to_str().unwrap(),
+            ])
+            .status()
+            .unwrap()
+            .success(),
+        "canonical-input must compile"
+    );
+    assert!(
+        drb_cmd()
+            .args([
+                "decompile",
+                drb_path.to_str().unwrap(),
+                "-o",
+                dec_path.to_str().unwrap(),
+            ])
+            .status()
+            .unwrap()
+            .success(),
+        "canonical.drb must decompile"
+    );
+    let actual = fs::read_to_string(&dec_path).unwrap();
+    assert_eq!(
+        actual, expected,
+        "canonical-output in docs/reference/rule-format.md drifted from daer-drb decompile"
+    );
+
+    // 5. Verify documented `daer-drb` CLI contracts: stdin/stdout `-`, `--name` precedence,
+    // `inspect` output fields, `match` alias, and rejection of corrupted / DRB v1 artifacts.
+    // 5a. stdin `-` defaults name to `rules`.
+    let stdin_drb = temp_dir.path().join("stdin.drb");
+    let mut child = drb_cmd()
+        .args(["compile", "-", "-o", stdin_drb.to_str().unwrap()])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .expect("spawns daer-drb compile -");
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(b"1.1.1.1\nexample.com\n")
+        .unwrap();
+    let stdin_out = child.wait_with_output().unwrap();
+    assert!(
+        stdin_out.status.success(),
+        "compile from stdin must succeed"
+    );
+    let stdin_summary = String::from_utf8(stdin_out.stdout).unwrap();
+    assert!(
+        stdin_summary.contains("name:             rules"),
+        "stdin compile without frontmatter must default name to 'rules':\n{stdin_summary}"
+    );
+
+    // 5b. `--name` overrides frontmatter `name:`.
+    let override_drb = temp_dir.path().join("override.drb");
+    let override_out = drb_cmd()
+        .args([
+            "compile",
+            in_path.to_str().unwrap(),
+            "-o",
+            override_drb.to_str().unwrap(),
+            "--name",
+            "cli-override",
+        ])
+        .output()
+        .unwrap();
+    assert!(override_out.status.success(), "--name compile must succeed");
+    let override_summary = String::from_utf8(override_out.stdout).unwrap();
+    assert!(
+        override_summary.contains("name:             cli-override"),
+        "--name must override frontmatter name:\n{override_summary}"
+    );
+
+    // 5c. `decompile -o -` writes canonical CRS to stdout.
+    let stdout_dec = drb_cmd()
+        .args(["decompile", drb_path.to_str().unwrap(), "-o", "-"])
+        .output()
+        .unwrap();
+    assert!(
+        stdout_dec.status.success(),
+        "decompile to stdout must succeed"
+    );
+    assert_eq!(
+        String::from_utf8(stdout_dec.stdout).unwrap(),
+        expected,
+        "decompile -o - must match file decompile output"
+    );
+
+    // 5d. `inspect` prints every documented metadata field.
+    let inspect_out = drb_cmd()
+        .args(["inspect", drb_path.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(inspect_out.status.success());
+    let inspect_text = String::from_utf8(inspect_out.stdout).unwrap();
+    for field in [
+        "name:",
+        "version:",
+        "v4 intervals:",
+        "v6 intervals:",
+        "domain patterns:",
+        "binary size:",
+        "sha256:",
+    ] {
+        assert!(
+            inspect_text.contains(field),
+            "daer-drb inspect output missing documented field {field:?}:\n{inspect_text}"
+        );
+    }
+
+    // 5e. `match` alias for `test` exits 0 on hit and non-zero on miss.
+    assert!(
+        drb_cmd()
+            .args(["match", drb_path.to_str().unwrap(), "192.168.1.42"])
+            .status()
+            .unwrap()
+            .success(),
+        "`daer-drb match` alias must succeed on matching IP"
+    );
+    assert!(
+        !drb_cmd()
+            .args(["match", drb_path.to_str().unwrap(), "203.0.113.1"])
+            .status()
+            .unwrap()
+            .success(),
+        "`daer-drb match` alias must fail on non-matching IP"
+    );
+
+    // 5f. Corrupted checksum and legacy DRB v1 (`DAER_DRB`) artifacts are rejected.
+    let mut corrupted = fs::read(&drb_path).unwrap();
+    let last = corrupted.len() - 1;
+    corrupted[last] ^= 0xff;
+    let corrupt_path = temp_dir.path().join("corrupt.drb");
+    fs::write(&corrupt_path, &corrupted).unwrap();
+    assert!(
+        !drb_cmd()
+            .args(["inspect", corrupt_path.to_str().unwrap()])
+            .status()
+            .unwrap()
+            .success(),
+        "corrupted DRB checksum must be rejected by inspect"
+    );
+
+    let v1_path = temp_dir.path().join("legacy-v1.drb");
+    let mut v1_bytes = vec![0u8; daer_routing::DRB_HEADER_SIZE];
+    v1_bytes[..8].copy_from_slice(b"DAER_DRB");
+    fs::write(&v1_path, &v1_bytes).unwrap();
+    assert!(
+        !drb_cmd()
+            .args(["inspect", v1_path.to_str().unwrap()])
+            .status()
+            .unwrap()
+            .success(),
+        "legacy DRB v1 magic must be rejected by inspect"
     );
 }

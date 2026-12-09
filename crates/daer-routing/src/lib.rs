@@ -40,7 +40,9 @@ pub use builder::{MatchSink, RecordingSink, RulesBuilder, ValidationSink};
 /// `is_builtin_outbound` consults cannot drift apart the way two string literals can.
 pub use daer_primitives::consts::outbound_name;
 pub use domain::{DomainTable, SuffixScope, validate_patterns};
-pub use drb::{DRB_MAGIC, DRB_VERSION, DrbError, DrbSet, DrbSummary, RuleProviderPool};
+pub use drb::{
+    DRB_HEADER_SIZE, DRB_MAGIC, DRB_VERSION, DrbError, DrbSet, DrbSummary, RuleProviderPool,
+};
 pub use error::RoutingError;
 pub use explain::{PredicateTrace, RuleTrace, Trace, explain};
 pub use identity::{PolicyEpoch, PolicyIdentity, hash_normalized_program};
